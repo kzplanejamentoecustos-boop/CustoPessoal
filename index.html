@@ -2,7 +2,14 @@
 <html lang="pt-BR">
 <head>
 <meta charset="UTF-8">
-<meta name="viewport" content="width=device-width,initial-scale=1.0">
+<meta name="viewport" content="width=device-width,initial-scale=1.0,viewport-fit=cover">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<meta name="apple-mobile-web-app-title" content="FinControl">
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="icon" type="image/png" sizes="192x192" href="icon-192.png">
+<link rel="apple-touch-icon" href="apple-touch-icon.png">
 <title>FinControl Pro</title>
 <meta name="theme-color" content="#12141A">
 <link rel="preconnect" href="https://fonts.googleapis.com">
@@ -18,6 +25,45 @@ input[type=number]::-webkit-inner-spin-button{-webkit-appearance:none}
 ::-webkit-scrollbar-track{background:transparent}
 ::-webkit-scrollbar-thumb{background:#cbd5e1;border-radius:4px}
 button,select,textarea,input{font-family:inherit}
+html{-webkit-text-size-adjust:100%;text-size-adjust:100%}
+button{-webkit-tap-highlight-color:transparent;touch-action:manipulation}
+/* ── Celular ── */
+@media (max-width:767px){
+  body{overscroll-behavior-y:none}
+  /* evita o zoom automático do iPhone ao tocar em campos */
+  input,select,textarea{font-size:16px !important}
+  input[type=checkbox],input[type=radio]{width:20px;height:20px}
+  .fc-main h1{font-size:19px !important}
+  .fc-main > div > div:first-child{gap:8px !important;margin-bottom:14px !important}
+  /* filtros de lançamentos: rolagem horizontal em vez de empilhar */
+  .fc-filters{flex-wrap:nowrap !important;overflow-x:auto;margin:0 -14px 12px !important;padding:2px 14px 4px;scrollbar-width:none}
+  .fc-filters::-webkit-scrollbar{display:none}
+  .fc-filters > *{flex-shrink:0}
+  .fc-filters h1{display:none}
+  .fc-stat3{gap:6px !important}
+  .fc-stat3 > div{padding:8px 9px !important;min-width:0}
+  .fc-stat3 > div > div:nth-child(2){font-size:13px !important;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+  .fc-kpis{grid-template-columns:1fr 1fr !important;gap:8px !important}
+  .fc-kpis > div{padding:12px !important;min-width:0}
+  .fc-kpis > div > div:nth-child(2){font-size:17px !important;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+  /* linha de lançamento: valor e ações descem para baixo da descrição */
+  .fc-txrow{display:grid !important;grid-template-columns:34px 1fr auto;column-gap:10px !important;row-gap:2px !important;padding:11px 12px !important;align-items:start !important}
+  .fc-txrow > div:nth-child(1){width:34px !important;height:34px !important;font-size:15px !important;grid-row:span 2}
+  .fc-txrow > div:nth-child(2){grid-row:span 2}
+  .fc-txrow > div:nth-child(3){grid-column:3}
+  .fc-txrow > div:nth-child(3) > div:first-child{font-size:14px !important;white-space:nowrap}
+  .fc-txrow > div:nth-child(4){grid-column:3;justify-self:end}
+  .fc-txrow button{font-size:16px !important;padding:6px 7px !important}
+  /* formulários dos modais em 1 coluna em telas estreitas */
+  .fc-sheet [style*="grid-template-columns: 1fr 1fr"]{grid-template-columns:1fr !important}
+  .fc-sheet [style*="grid-template-columns: repeat(3, 1fr)"] > div{padding:8px 4px !important;min-width:0}
+  .fc-sheet button{min-height:38px}
+}
+@media (max-width:767px) and (min-width:400px){
+  .fc-sheet [style*="grid-template-columns: 1fr 1fr"]{grid-template-columns:1fr 1fr !important}
+}
+@keyframes fcUp{from{transform:translateY(100%)}to{transform:none}}
+@keyframes fcFade{from{opacity:0}to{opacity:1}}
 </style>
 </head>
 <body>
@@ -348,6 +394,14 @@ ${txs.length===0?`<div class='section'><p style="color:#94a3b8;text-align:center
 </body></html>`;
 }
 
+// ── detecção de celular ──
+const MOB_Q="(max-width:767px)";
+function useIsMobile(){
+  const[m,setM]=useState(()=>window.matchMedia(MOB_Q).matches);
+  React.useEffect(()=>{const mq=window.matchMedia(MOB_Q);const f=()=>setM(mq.matches);mq.addEventListener?mq.addEventListener("change",f):mq.addListener(f);return()=>{mq.removeEventListener?mq.removeEventListener("change",f):mq.removeListener(f);};},[]);
+  return m;
+}
+
 // ── UI primitives ──
 const inp={width:"100%",background:T.white,border:`1px solid ${T.border}`,borderRadius:8,padding:"9px 12px",color:T.text,fontSize:13,outline:"none",boxSizing:"border-box"};
 const Inp=({style={},...p})=><input style={{...inp,...style}} {...p}/>;
@@ -389,11 +443,13 @@ function Icon({name,size=17,color="currentColor"}){
 }
 
 function Modal({title,onClose,children,wide=false,z=300}){
-  return<div style={{position:"fixed",inset:0,background:"rgba(15,23,42,.4)",backdropFilter:"blur(2px)",zIndex:z,display:"flex",alignItems:"center",justifyContent:"center",padding:16}} onClick={e=>e.target===e.currentTarget&&onClose()}>
-    <div style={{background:T.white,borderRadius:14,padding:24,width:"100%",maxWidth:wide?700:460,border:`1px solid ${T.border}`,boxShadow:"0 20px 60px rgba(0,0,0,.12)",maxHeight:"92vh",overflowY:"auto"}}>
-      <div style={{display:"flex",justifyContent:"space-between",alignItems:"center",marginBottom:20}}>
+  const mob=useIsMobile();
+  return<div style={{position:"fixed",inset:0,background:"rgba(15,23,42,.4)",backdropFilter:"blur(2px)",zIndex:z,display:"flex",alignItems:mob?"flex-end":"center",justifyContent:"center",padding:mob?0:16,animation:"fcFade .15s"}} onClick={e=>e.target===e.currentTarget&&onClose()}>
+    <div className={mob?"fc-sheet":""} style={{background:T.white,borderRadius:mob?"16px 16px 0 0":14,padding:mob?"8px 16px calc(20px + env(safe-area-inset-bottom))":24,width:"100%",maxWidth:mob?"100%":wide?700:460,border:`1px solid ${T.border}`,boxShadow:"0 20px 60px rgba(0,0,0,.12)",maxHeight:mob?"94dvh":"92vh",overflowY:"auto",overscrollBehavior:"contain",animation:mob?"fcUp .2s ease-out":"none"}}>
+      {mob&&<div style={{width:38,height:4,borderRadius:2,background:T.faint,margin:"2px auto 12px"}}/>}
+      <div style={{display:"flex",justifyContent:"space-between",alignItems:"center",marginBottom:mob?14:20,position:mob?"sticky":"static",top:-8,background:T.white,zIndex:2,paddingTop:mob?4:0}}>
         <span style={{fontWeight:700,fontSize:15,color:T.text}}>{title}</span>
-        <button onClick={onClose} style={{background:"none",border:"none",color:T.dim,fontSize:20,cursor:"pointer",lineHeight:1,padding:"0 2px",borderRadius:4}} onMouseEnter={e=>e.currentTarget.style.background=T.muted} onMouseLeave={e=>e.currentTarget.style.background="none"}>×</button>
+        <button onClick={onClose} style={{background:mob?T.muted:"none",border:"none",color:T.dim,fontSize:20,cursor:"pointer",lineHeight:1,padding:mob?"6px 10px":"0 2px",borderRadius:mob?8:4}} onMouseEnter={e=>e.currentTarget.style.background=T.muted} onMouseLeave={e=>e.currentTarget.style.background="none"}>×</button>
       </div>
       {children}
     </div>
@@ -499,7 +555,10 @@ function App(){
   const[loaded,setLoaded]=useState(false);
   const[dirty,setDirty]=useState(false);
   const[jFile,setJFile]=useState("fincontrol-dados.json");
-  const[tab,setTab]=useState(0);
+  const[tab,setTabRaw]=useState(0);
+  const isMob=useIsMobile();
+  const[moreMod,setMoreMod]=useState(false);
+  const setTab=i=>{setTabRaw(i);setMoreMod(false);try{window.scrollTo({top:0});}catch{}};
   const[month,setMonth]=useState(mNow());
   const[catF,setCatF]=useState("all");
   const[payF,setPayF]=useState("all");
@@ -937,10 +996,10 @@ function App(){
 
   return(
     <div style={{background:T.bg,minHeight:"100vh",color:T.text,width:"100%",display:"flex"}}>
-      {toast&&<div style={{position:"fixed",top:16,left:"50%",transform:"translateX(-50%)",background:toast.c,color:"#fff",padding:"10px 22px",borderRadius:10,fontWeight:600,fontSize:13,zIndex:999,whiteSpace:"nowrap",boxShadow:"0 4px 20px rgba(0,0,0,.15)"}}>{toast.msg}</div>}
+      {toast&&<div style={{position:"fixed",top:16,left:"50%",transform:"translateX(-50%)",background:toast.c,color:"#fff",padding:"10px 22px",borderRadius:10,fontWeight:600,fontSize:13,zIndex:999,whiteSpace:isMob?"normal":"nowrap",maxWidth:"calc(100vw - 32px)",textAlign:"center",marginTop:"env(safe-area-inset-top)",boxShadow:"0 4px 20px rgba(0,0,0,.15)"}}>{toast.msg}</div>}
 
-      {/* SIDEBAR */}
-      <aside style={{background:T.side,width:216,flexShrink:0,minHeight:"100vh",position:"sticky",top:0,alignSelf:"flex-start",display:"flex",flexDirection:"column",padding:"20px 12px",borderRight:`1px solid ${T.sideBorder}`}}>
+      {/* SIDEBAR (desktop) */}
+      {!isMob&&<aside style={{background:T.side,width:216,flexShrink:0,minHeight:"100vh",position:"sticky",top:0,alignSelf:"flex-start",display:"flex",flexDirection:"column",padding:"20px 12px",borderRight:`1px solid ${T.sideBorder}`}}>
         <div style={{display:"flex",alignItems:"center",gap:8,padding:"0 8px 22px"}}>
           <span style={{fontSize:19}}>💰</span>
           <span style={{fontSize:15,fontWeight:600,color:T.sideText,letterSpacing:"-.2px",fontFamily:"'Space Grotesk','Inter',sans-serif"}}>FinControl</span>
@@ -970,11 +1029,23 @@ function App(){
           <div style={{fontSize:10,color:T.sideDim,padding:"6px 8px 0"}}>Saldo do mês</div>
           <div style={{fontSize:16,fontWeight:600,padding:"0 8px",color:balance>=0?"#3FBF9C":"#D4736A",fontFamily:"'Space Grotesk','Inter',sans-serif"}}>{fmtBRL(balance)}</div>
         </div>
-      </aside>
+      </aside>}
 
       {/* CONTEÚDO */}
       <div style={{flex:1,minWidth:0,display:"flex",flexDirection:"column"}}>
-        <div style={{background:T.white,borderBottom:`1px solid ${T.border}`,padding:"0 24px",height:52,display:"flex",alignItems:"center",gap:10,position:"sticky",top:0,zIndex:100}}>
+        {isMob&&<div style={{background:T.side,color:T.sideText,padding:"calc(8px + env(safe-area-inset-top)) 12px 8px",display:"flex",alignItems:"center",gap:8,position:"sticky",top:0,zIndex:100}}>
+          <span style={{fontSize:18}}>💰</span>
+          <div style={{flex:1,minWidth:0,lineHeight:1.15}}>
+            <button onClick={openCloudList} style={{background:"none",border:"none",color:T.sideText,fontSize:13,fontWeight:600,padding:0,cursor:"pointer",display:"flex",alignItems:"center",gap:4,maxWidth:"100%"}}>
+              <span style={{overflow:"hidden",textOverflow:"ellipsis",whiteSpace:"nowrap"}}>{fbProfile||jFile}</span><span style={{fontSize:9,color:T.sideDim}}>▼</span>
+            </button>
+            <div style={{fontSize:11,color:balance>=0?"#3FBF9C":"#D4736A",fontWeight:600}}>Saldo {mShort(month)}: {fmtBRL(balance)}{dirty&&<span style={{color:"#E0B867"}}> · não salvo</span>}</div>
+          </div>
+          <button onClick={save} disabled={fbBusy} style={{background:dirty?T.amber:"rgba(255,255,255,.1)",color:"#fff",border:"none",borderRadius:8,padding:"9px 14px",fontWeight:600,fontSize:13,cursor:"pointer"}}>{fbBusy?"⏳":"Salvar"}</button>
+          <button onClick={()=>setMoreMod(true)} aria-label="Menu" style={{background:"rgba(255,255,255,.1)",color:"#fff",border:"none",borderRadius:8,width:38,height:36,fontSize:18,cursor:"pointer",lineHeight:1}}>⋯</button>
+          <input ref={fileRef} type="file" accept=".json" onChange={loadFile} style={{display:"none"}}/>
+        </div>}
+        {!isMob&&<div style={{background:T.white,borderBottom:`1px solid ${T.border}`,padding:"0 24px",height:52,display:"flex",alignItems:"center",gap:10,position:"sticky",top:0,zIndex:100}}>
           <div style={{display:"flex",alignItems:"center",gap:5,background:dirty?T.amberBg:T.muted,borderRadius:6,padding:"4px 10px",border:`1px solid ${dirty?T.amber+'55':T.border}`,flexShrink:0}}>
             <Icon name="folder" size={13} color={dirty?T.amber:T.dim}/>
             <span style={{fontSize:11,color:dirty?T.amber:T.dim,maxWidth:150,overflow:"hidden",textOverflow:"ellipsis",whiteSpace:"nowrap"}}>{jFile}</span>
@@ -996,9 +1067,9 @@ function App(){
             <Btn variant="ghost" onClick={()=>fileRef.current.click()} title="Abrir arquivo .json" style={{padding:"6px 9px"}}><Icon name="folder" size={14}/></Btn>
             <input ref={fileRef} type="file" accept=".json" onChange={loadFile} style={{display:"none"}}/>
           </div>
-        </div>
+        </div>}
 
-        <main style={{width:"100%",padding:"24px 28px 48px",flex:1}}>
+        <main className="fc-main" style={{width:"100%",padding:isMob?"14px 14px calc(88px + env(safe-area-inset-bottom))":"24px 28px 48px",flex:1}}>
 
         {/* ── DASHBOARD ── */}
         {tab===0&&(
@@ -1011,7 +1082,7 @@ function App(){
             {isFut&&<div style={{background:T.indigoBg,border:`1px solid #c7d2fe`,borderRadius:10,padding:"9px 14px",marginBottom:18,fontSize:12,color:T.indigo,fontWeight:500}}>🔮 Mês futuro — inclui projeções de recorrentes e parcelas</div>}
             {overBudgetCats.length>0&&<div style={{background:T.redBg,border:`1px solid ${T.red}44`,borderRadius:10,padding:"9px 14px",marginBottom:18,fontSize:12,color:T.red,fontWeight:600}}>⚠️ {overBudgetCats.length} categoria{overBudgetCats.length>1?"s":""} acima do limite: {overBudgetCats.map(c=>c.name).join(", ")}</div>}
 
-            <div style={{display:"grid",gridTemplateColumns:"repeat(auto-fit,minmax(170px,1fr))",gap:12,marginBottom:22}}>
+            <div className="fc-kpis" style={{display:"grid",gridTemplateColumns:"repeat(auto-fit,minmax(170px,1fr))",gap:12,marginBottom:22}}>
               <KPI label="Receitas" value={fmtBRL(incomes)} color={T.green} icon="📈"/>
               <KPI label="Gastos" value={fmtBRL(expenses)} color={T.red} icon="📉"/>
               <KPI label="Saldo" value={fmtBRL(balance)} color={balance>=0?T.indigo:T.red} icon="💳"/>
@@ -1078,7 +1149,8 @@ function App(){
         {/* ── LANÇAMENTOS ── */}
         {tab===1&&(
           <div>
-            <div style={{display:"flex",gap:10,marginBottom:14,alignItems:"center",flexWrap:"wrap"}}>
+            {isMob&&<h1 style={{fontSize:19,fontWeight:800,letterSpacing:"-.5px",marginBottom:10}}>Lançamentos</h1>}
+            <div className="fc-filters" style={{display:"flex",gap:10,marginBottom:14,alignItems:"center",flexWrap:"wrap"}}>
               <h1 style={{fontSize:20,fontWeight:800,flex:1,letterSpacing:"-.5px"}}>Lançamentos</h1>
               <input type="month" value={month} onChange={e=>setMonth(e.target.value)} style={{...inp,width:"auto",padding:"6px 10px",fontSize:12}}/>
               <Sel value={catF} onChange={e=>setCatF(e.target.value)} style={{width:"auto",padding:"6px 10px",fontSize:12}}>
@@ -1102,7 +1174,7 @@ function App(){
             </div>
 
             {/* Totais da seleção atual */}
-            <div style={{display:"grid",gridTemplateColumns:"repeat(3,1fr)",gap:8,marginBottom:14}}>
+            <div className="fc-stat3" style={{display:"grid",gridTemplateColumns:"repeat(3,1fr)",gap:8,marginBottom:14}}>
               {[
                 {l:"Gastos"+(catF!=="all"||payF!=="all"?" (filtrado)":""),v:fmtBRL(filteredExp),c:T.red},
                 {l:"Receitas"+(catF!=="all"||payF!=="all"?" (filtrado)":""),v:fmtBRL(filteredInc),c:T.green},
@@ -1121,7 +1193,7 @@ function App(){
               {filteredTx.map(t=>{
                 const cat=catById(t.catId),pay=payById(t.payAccId);
                 const isP=!!t.isProj;
-                return<div key={String(t.id)} style={{background:T.white,borderRadius:10,padding:"12px 16px",border:`1px solid ${isP?'#c7d2fe':T.border}`,borderStyle:isP?"dashed":"solid",display:"flex",alignItems:"center",gap:12,boxShadow:isP?"none":"0 1px 3px rgba(0,0,0,.04)",transition:"box-shadow .2s"}}
+                return<div key={String(t.id)} className="fc-txrow" style={{background:T.white,borderRadius:10,padding:"12px 16px",border:`1px solid ${isP?'#c7d2fe':T.border}`,borderStyle:isP?"dashed":"solid",display:"flex",alignItems:"center",gap:12,boxShadow:isP?"none":"0 1px 3px rgba(0,0,0,.04)",transition:"box-shadow .2s"}}
                   onMouseEnter={e=>!isP&&(e.currentTarget.style.boxShadow="0 4px 12px rgba(0,0,0,.07)")} onMouseLeave={e=>!isP&&(e.currentTarget.style.boxShadow="0 1px 3px rgba(0,0,0,.04)")}>
                   <div style={{width:38,height:38,borderRadius:9,background:(cat?.color||T.dim)+"18",display:"flex",alignItems:"center",justifyContent:"center",fontSize:17,flexShrink:0}}>
                     {cat?.icon||"📦"}
@@ -1383,10 +1455,10 @@ function App(){
               <h1 style={{fontSize:20,fontWeight:800,flex:1,letterSpacing:"-.5px"}}>Antecipar Parcelas</h1>
             </div>
             <p style={{fontSize:12,color:T.dim,marginBottom:14,maxWidth:640}}>Informe quanto você tem disponível pra adiantar compras parceladas. Eu calculo a <strong style={{color:T.text}}>combinação exata</strong> (testando todas as possibilidades) que mais reduz sua fatura mensal dentro desse valor — priorizando quem tem menos parcelas restantes, que é o melhor custo-benefício.</p>
-            <div style={{display:"flex",alignItems:"center",gap:8,marginBottom:20}}>
+            <div style={{display:"flex",alignItems:"center",gap:8,marginBottom:20,flexWrap:"wrap"}}>
               <Label style={{marginBottom:0}}>Considerar parcelas a partir de</Label>
               <input type="month" value={payoffFromMonth} onChange={e=>setPayoffFromMonth(e.target.value)} style={{...inp,width:"auto",padding:"6px 10px",fontSize:12}}/>
-              <span style={{fontSize:11,color:T.dim}}>(a parcela que já vence antes disso não entra na conta — ela já vai ser paga na fatura normal)</span>
+              <span style={{fontSize:11,color:T.dim,flex:"1 1 260px"}}>(a parcela que já vence antes disso não entra na conta — ela já vai ser paga na fatura normal)</span>
             </div>
 
             {payoffCandidates.length===0?(
@@ -1441,6 +1513,54 @@ function App(){
           </div>
         )}
       </main>
+
+        {/* ── NAVEGAÇÃO INFERIOR (celular) ── */}
+        {isMob&&(tab===0||tab===1)&&<button onClick={()=>openNewTx("expense")} aria-label="Novo lançamento" style={{position:"fixed",right:16,bottom:"calc(76px + env(safe-area-inset-bottom))",width:54,height:54,borderRadius:"50%",background:T.indigo,color:"#fff",border:"none",fontSize:28,lineHeight:1,boxShadow:"0 6px 18px rgba(31,42,68,.35)",zIndex:120,cursor:"pointer"}}>+</button>}
+        {isMob&&<nav style={{position:"fixed",left:0,right:0,bottom:0,zIndex:110,background:T.white,borderTop:`1px solid ${T.border}`,display:"flex",paddingBottom:"env(safe-area-inset-bottom)",boxShadow:"0 -2px 12px rgba(0,0,0,.05)"}}>
+          {[0,1,3,4].map(i=>(
+            <button key={i} onClick={()=>setTab(i)} style={{flex:1,display:"flex",flexDirection:"column",alignItems:"center",gap:3,padding:"8px 2px 7px",background:"none",border:"none",color:tab===i?T.indigo:T.dim,fontSize:10.5,fontWeight:tab===i?700:500,cursor:"pointer",position:"relative"}}>
+              <span style={{position:"absolute",top:0,left:"30%",right:"30%",height:2,borderRadius:2,background:tab===i?T.amber:"transparent"}}/>
+              <Icon name={TAB_ICONS[i]} size={21}/>
+              <span>{["Início","Lançamentos","","Contas","Parcelas"][i]}</span>
+              {i===3&&overdue>0&&<span style={{position:"absolute",top:4,left:"calc(50% + 6px)",background:T.red,color:"#fff",borderRadius:9,minWidth:16,height:16,fontSize:9,fontWeight:700,display:"flex",alignItems:"center",justifyContent:"center",padding:"0 4px"}}>{overdue}</span>}
+            </button>
+          ))}
+          <button onClick={()=>setMoreMod(true)} style={{flex:1,display:"flex",flexDirection:"column",alignItems:"center",gap:3,padding:"8px 2px 7px",background:"none",border:"none",color:[2,5,6].includes(tab)?T.indigo:T.dim,fontSize:10.5,fontWeight:[2,5,6].includes(tab)?700:500,cursor:"pointer",position:"relative"}}>
+            <span style={{position:"absolute",top:0,left:"30%",right:"30%",height:2,borderRadius:2,background:[2,5,6].includes(tab)?T.amber:"transparent"}}/>
+            <svg width="21" height="21" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round"><path d="M4 7h16M4 12h16M4 17h16"/></svg>
+            <span>Mais</span>
+          </button>
+        </nav>}
+        {isMob&&moreMod&&<Modal title="Menu" onClose={()=>setMoreMod(false)} z={250}>
+          <div style={{display:"grid",gridTemplateColumns:"repeat(3,1fr)",gap:8,marginBottom:16}}>
+            {TABS.map((t,i)=>(
+              <button key={t} onClick={()=>setTab(i)} style={{display:"flex",flexDirection:"column",alignItems:"center",gap:6,padding:"12px 4px",borderRadius:10,border:`1px solid ${tab===i?T.indigo:T.border}`,background:tab===i?T.indigoBg:T.white,color:tab===i?T.indigo:T.text,fontSize:12,fontWeight:600,cursor:"pointer",position:"relative"}}>
+                <Icon name={TAB_ICONS[i]} size={20}/>{t}
+                {i===3&&overdue>0&&<span style={{position:"absolute",top:6,right:8,background:T.red,color:"#fff",borderRadius:9,minWidth:16,height:16,fontSize:9,fontWeight:700,display:"flex",alignItems:"center",justifyContent:"center"}}>{overdue}</span>}
+              </button>
+            ))}
+          </div>
+          <Label>Ferramentas</Label>
+          <div style={{display:"flex",flexDirection:"column",gap:6}}>
+            {[
+              {ic:"tag",l:"Categorias",f:()=>{setMoreMod(false);setCatMod(true);}},
+              {ic:"wallet",l:"Contas de pagamento",f:()=>{setMoreMod(false);setPayAccMod(true);}},
+              {ic:"print",l:"Relatório PDF do mês",f:()=>{setMoreMod(false);genPdf();}},
+              {ic:"cloud",l:`Trocar perfil na nuvem (atual: ${fbProfile||"nenhum"})`,f:()=>{setMoreMod(false);openCloudList();}},
+              {ic:"cloud",l:"Renomear perfil na nuvem",f:()=>{setMoreMod(false);renameProfile();}},
+              {ic:"download",l:"Baixar backup .json",f:()=>{setMoreMod(false);saveAndDownload();}},
+              {ic:"folder",l:"Abrir arquivo .json",f:()=>{setMoreMod(false);fileRef.current.click();}},
+            ].map(o=>(
+              <button key={o.l} onClick={o.f} style={{display:"flex",alignItems:"center",gap:12,padding:"12px 12px",borderRadius:10,border:`1px solid ${T.border}`,background:T.white,color:T.text,fontSize:14,cursor:"pointer",textAlign:"left"}}>
+                <span style={{color:T.sub,display:"flex"}}><Icon name={o.ic} size={18}/></span>{o.l}
+              </button>
+            ))}
+          </div>
+          <div style={{marginTop:16}}>
+            <Label>Seu nome</Label>
+            <Inp defaultValue={state.userName} onBlur={e=>{const v=e.target.value.trim();if(v&&v!==state.userName)upd({userName:v});}}/>
+          </div>
+        </Modal>}
       </div>
       {cloudModalEl}
 
