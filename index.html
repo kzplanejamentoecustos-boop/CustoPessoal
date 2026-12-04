@@ -214,6 +214,7 @@ function installmentDateFor(items,i){
   const d=new Date(ay,am-1+diff,1);
   return `${d.getFullYear()}-${String(d.getMonth()+1).padStart(2,"0")}-01`;
 }
+const recKey=t=>t.recId||`${t.desc}||${t.catId}`;
 function getProj(txs,_bills,_bp,month,payAccs){
   const proj=[];
   const grps={};
@@ -224,8 +225,9 @@ function getProj(txs,_bills,_bp,month,payAccs){
     for(let i=1;i<=inst;i++){if(exist[i])continue;const diff=i-minI;const d=new Date(y,m-1+diff,1);const em=`${d.getFullYear()}-${String(d.getMonth()+1).padStart(2,'0')}`;if(em!==month)continue;proj.push({...base,id:`pj-${base.groupId}-${i}`,date:`${em}-01`,installmentOf:i,isProj:true,projType:"inst"});}
   });
   const recG={};
-  txs.forEach(t=>{if(!t.recurring||t.type!=="income")return;const k=`${t.desc}||${t.catId}||${t.amount}`;if(!recG[k])recG[k]={base:t,months:[]};recG[k].months.push(effMonth(t,payAccs));});
-  Object.values(recG).forEach(({base,months})=>{if(months.includes(month))return;const last=months.sort().pop();if(!last||month<=last)return;const[ly,lm]=last.split("-").map(Number);const[py,pm]=month.split("-").map(Number);if((py-ly)*12+(pm-lm)>12)return;proj.push({...base,id:`pj-rec-${base.id}-${month}`,date:`${month}-01`,isProj:true,projType:"rec"});});
+  // série da receita recorrente: recId (novo) ou descrição+categoria (registros antigos). O valor projetado é o do mês mais recente.
+  txs.forEach(t=>{if(!t.recurring||t.type!=="income")return;const k=recKey(t);const em=effMonth(t,payAccs);if(!recG[k])recG[k]={base:t,bm:em,months:[]};recG[k].months.push(em);if(em>=recG[k].bm){recG[k].base=t;recG[k].bm=em;}});
+  Object.values(recG).forEach(({base,months})=>{if(months.includes(month))return;if(base.recEnd&&month>=base.recEnd)return;const last=months.sort().pop();if(!last||month<=last)return;const[ly,lm]=last.split("-").map(Number);const[py,pm]=month.split("-").map(Number);if((py-ly)*12+(pm-lm)>12)return;proj.push({...base,id:`pj-rec-${base.id}-${month}`,date:`${month}-01`,isProj:true,projType:"rec"});});
   return proj;
 }
 
@@ -669,7 +671,7 @@ function App(){
   const blankAsset={name:"",type:"conta",value:"",notes:""};
   const[assetF,setAssetF]=useState(blankAsset);
   const blankPay={name:"",icon:"💳",color:T.indigo,tipo:"outro",vencDay:""};
-  const mkTx=useCallback(type=>({desc:"",amount:"",catId:(state.categories||[]).find(c=>c.type==="expense")?.id||"",payAccId:"",date:today(),type:type||"expense",installMode:"new",installments:"1",startInst:"1",recurring:false,dedupCard:false,dedupCardAmount:""}),[state.categories]);
+  const mkTx=useCallback(type=>({desc:"",amount:"",catId:(state.categories||[]).find(c=>c.type===(type||"expense"))?.id||"",payAccId:"",date:today(),type:type||"expense",installMode:"new",installments:"1",startInst:"1",recurring:false,dedupCard:false,dedupCardAmount:""}),[state.categories]);
   const[txF,setTxF]=useState(mkTx("expense"));
   const[goalF,setGoalF]=useState(blankGoal);
   const[catFrm,setCatFrm]=useState(blankCat);
@@ -864,6 +866,20 @@ function App(){
     if(editVerRef.current===savedVerRef.current)editVerRef.current++; // força gravar mesmo sem alterações
     saveCloud(profile,true);
   };
+  const newProfile=async()=>{
+    const name=sanitizeProfileName(window.prompt("Nome do novo perfil (ex: Casa, Pessoal) — não use \"/\":",""));
+    if(!name)return;
+    setFbBusy(true);
+    try{
+      await fbAssertReady();
+      const snap=await fbCall(window.FB.getDoc(fbDocRef(name)));
+      if(snap.exists()){setFbBusy(false);notify(`ℹ️ O perfil "${name}" já existe — abrindo ele.`,T.blue,4000);return loadProfile(name);}
+      setState({...INIT});setLoaded(true);baseRef.current=null;revRef.current=0;
+      setFbProfile(name);lsSet("fc_lastProfile",name);editVerRef.current++;setDirty(true);
+      notify(`☁️ Perfil "${name}" criado`);
+    }catch(err){notify("❌ "+(err.message||err),T.red,6000);}
+    setFbBusy(false);
+  };
   const syncLabel=!fbProfile?(dirty?"não salvo":""):syncSt==="saving"?"salvando…":syncSt==="error"?"sem conexão · tentando de novo":dirty?"salvando…":"✓ salvo";
   const syncColor=syncSt==="error"?T.red:(dirty||syncSt==="saving")?T.amber:T.green;
   const saveAndDownload=()=>{dlJson(state,jFile);notify("💾 Arquivo .json baixado");};
@@ -994,9 +1010,15 @@ function App(){
 
   const openNewTx=type=>{setTxF(mkTx(type));setTxMod("new");};
   const openEditTx=t=>{
+    if(t.isProj&&t.projType==="rec"){
+      const day=(t.date&&state.transactions.find(x=>recKey(x)===recKey(t)&&x.recurring)?.date||"").slice(8,10)||"05";
+      const mk=t.date.slice(0,7);const last=new Date(+mk.slice(0,4),+mk.slice(5,7),0).getDate();
+      setTxF({...mkTx("income"),desc:t.desc,amount:String(t.amount),catId:t.catId||"",payAccId:t.payAccId||"",date:`${mk}-${String(Math.min(+day,last)).padStart(2,"0")}`,type:"income",recurring:true,recId:recKey(t),_fromProj:true});
+      setTxMod("new");return;
+    }
     // For projected installments, find the real base transaction to edit
     const realT=(t.isProj&&t.groupId)?state.transactions.find(x=>x.groupId===t.groupId&&!x.isProj)||t:t;
-    setTxF({desc:realT.desc,amount:String(realT.amount),catId:realT.catId||"",payAccId:realT.payAccId||"",date:realT.date,type:realT.type,installments:String(realT.installments||1),installMode:"new",startInst:String(realT.installmentOf||1),recurring:!!realT.recurring,dedupCard:!!realT.dedupCard,dedupCardAmount:realT.dedupCardAmount?String(realT.dedupCardAmount):""});
+    setTxF({desc:realT.desc,amount:String(realT.amount),catId:realT.catId||"",payAccId:realT.payAccId||"",date:realT.date,type:realT.type,installments:String(realT.installments||1),installMode:"new",startInst:String(realT.installmentOf||1),recurring:!!realT.recurring,recId:realT.recurring?recKey(realT):null,dedupCard:!!realT.dedupCard,dedupCardAmount:realT.dedupCardAmount?String(realT.dedupCardAmount):""});
     setTxMod(t.isProj&&t.groupId?{...realT,_editAllGroup:true}:realT);
   };
   const saveTx=()=>{
@@ -1004,18 +1026,32 @@ function App(){
     const dedupAmt=txF.dedupCard&&txF.dedupCardAmount&&parseFloat(txF.dedupCardAmount)>0?parseFloat(txF.dedupCardAmount):null;
     const base={desc:txF.desc.trim(),catId:txF.catId,payAccId:txF.payAccId,date:txF.date,type:txF.type,amount:parseFloat(txF.amount),recurring:txF.type==="income"?!!txF.recurring:false,dedupCard:txF.type==="expense"?!!txF.dedupCard:false,dedupCardAmount:txF.type==="expense"&&txF.dedupCard?dedupAmt:null};
     const total=Math.max(1,parseInt(txF.installments)||1);
+    let txsAll=state.transactions;
+    if(base.recurring){
+      const oldKey=txF.recId||(txMod!=="new"?recKey(txMod):null);
+      base.recId=(oldKey&&oldKey.startsWith("rec_"))?oldKey:"rec_"+Date.now();
+      base.recEnd=null;
+      // carimba os lançamentos antigos da mesma série com o recId, para a série não se partir ao mudar nome/valor
+      if(oldKey&&!oldKey.startsWith("rec_"))txsAll=txsAll.map(x=>x.recurring&&x.type==="income"&&recKey(x)===oldKey?{...x,recId:base.recId}:x);
+    }
     if(txMod!=="new"){
       // If transaction belongs to a group, propagate catId, desc, payAccId and dedup fields to ALL group members
       const gid=txMod.groupId;
       if(gid){
-        upd({transactions:state.transactions.map(t=>t.groupId===gid?{...t,catId:base.catId,desc:base.desc,payAccId:base.payAccId,amount:parseFloat(txF.amount),installments:total,dedupCard:base.dedupCard,dedupCardAmount:base.dedupCardAmount}:t.id===txMod.id?{...t,...base,installments:total,installmentOf:parseInt(txF.startInst)||1}:t)});
+        upd({transactions:txsAll.map(t=>t.groupId===gid?{...t,catId:base.catId,desc:base.desc,payAccId:base.payAccId,amount:parseFloat(txF.amount),installments:total,dedupCard:base.dedupCard,dedupCardAmount:base.dedupCardAmount}:t.id===txMod.id?{...t,...base,installments:total,installmentOf:parseInt(txF.startInst)||1}:t)});
       } else {
-        upd({transactions:state.transactions.map(t=>t.id===txMod.id?{...t,...base,installments:total,installmentOf:parseInt(txF.startInst)||1}:t)});
+        upd({transactions:txsAll.map(t=>t.id===txMod.id?{...t,...base,installments:total,installmentOf:parseInt(txF.startInst)||1}:t)});
       }
     }
-    else if(total>1){const start=Math.max(1,Math.min(total,parseInt(txF.startInst)||1));const gid=Date.now();upd({transactions:[...state.transactions,...Array.from({length:total-start+1},(_,i)=>{const d=new Date(txF.date);d.setMonth(d.getMonth()+i);return{id:gid+i,...base,date:d.toISOString().split("T")[0],installments:total,installmentOf:start+i,groupId:gid,recurring:false};})]});}
-    else upd({transactions:[...state.transactions,{id:Date.now(),...base}]});
+    else if(total>1){const start=Math.max(1,Math.min(total,parseInt(txF.startInst)||1));const gid=Date.now();upd({transactions:[...txsAll,...Array.from({length:total-start+1},(_,i)=>{const d=new Date(txF.date);d.setMonth(d.getMonth()+i);return{id:gid+i,...base,date:d.toISOString().split("T")[0],installments:total,installmentOf:start+i,groupId:gid,recurring:false};})]});}
+    else upd({transactions:[...txsAll,{id:Date.now(),...base}]});
     setTxMod(false);setShowCalc(false);setCalcExpr("");setCalcResult("");
+  };
+  const stopRec=t=>{
+    const mk=t.date.slice(0,7);
+    if(!window.confirm(`Parar de projetar "${t.desc}" a partir de ${mFull(mk)}?\n\nOs meses já lançados continuam como estão.`))return;
+    const k=recKey(t);
+    upd({transactions:state.transactions.map(x=>x.recurring&&x.type==="income"&&recKey(x)===k?{...x,recEnd:mk}:x)});
   };
   const delTx=t=>upd({transactions:state.transactions.filter(x=>x.id!==t.id)});
   const delGrp=t=>upd({transactions:state.transactions.filter(x=>x.groupId!==t.groupId)});
@@ -1116,13 +1152,12 @@ function App(){
       <div style={{fontSize:24,fontWeight:800,color:T.indigo,marginBottom:6,letterSpacing:"-1px"}}>FinControl Pro</div>
       <div style={{fontSize:13,color:T.sub,marginBottom:40}}>Controle financeiro pessoal</div>
       <div style={{display:"flex",flexDirection:"column",gap:10,width:"100%",maxWidth:320}}>
-        <Btn onClick={()=>fileRef.current.click()} style={{padding:16,fontSize:14,borderRadius:12,display:"flex",alignItems:"center",justifyContent:"center",gap:8}}>📂 Abrir arquivo .json</Btn>
-        <Btn variant="ghost" onClick={openCloudList} disabled={fbBusy} style={{padding:14,fontSize:13,borderRadius:12,display:"flex",alignItems:"center",justifyContent:"center",gap:8}}>☁️ Carregar do Firebase</Btn>
-        <Btn variant="ghost" onClick={newFile} style={{padding:14,fontSize:13,borderRadius:12,display:"flex",alignItems:"center",justifyContent:"center",gap:8}}>📄 Criar novo arquivo</Btn>
+        <Btn onClick={openCloudList} disabled={fbBusy} style={{padding:16,fontSize:14,borderRadius:12,display:"flex",alignItems:"center",justifyContent:"center",gap:8}}>☁️ Carregar do Firebase</Btn>
+        <Btn variant="ghost" onClick={newProfile} disabled={fbBusy} style={{padding:14,fontSize:13,borderRadius:12,display:"flex",alignItems:"center",justifyContent:"center",gap:8}}>➕ Criar novo perfil</Btn>
       </div>
       <div style={{marginTop:24,background:T.white,borderRadius:12,padding:16,maxWidth:320,width:"100%",border:`1px solid ${T.border}`,boxShadow:"0 1px 4px rgba(0,0,0,.06)"}}>
         <p style={{fontSize:11,fontWeight:700,color:T.sub,marginBottom:8,textTransform:"uppercase",letterSpacing:.5}}>Como funciona</p>
-        <p style={{fontSize:12,color:T.dim,lineHeight:1.7}}>Depois de escolher um perfil no Firebase, tudo é <strong style={{color:T.text}}>salvo automaticamente</strong> e as alterações feitas em outro aparelho aparecem sozinhas. O app abre direto no último perfil usado.<br/>Use <strong style={{color:T.text}}>Carregar do Firebase</strong> para ver a lista de perfis salvos e continuar de qualquer dispositivo.<br/>O ícone de download baixa um <strong style={{color:T.text}}>.json</strong> de backup quando quiser.</p>
+        <p style={{fontSize:12,color:T.dim,lineHeight:1.7}}>Depois de escolher um perfil no Firebase, tudo é <strong style={{color:T.text}}>salvo automaticamente</strong> e as alterações feitas em outro aparelho aparecem sozinhas. O app abre direto no último perfil usado.<br/>Use <strong style={{color:T.text}}>Carregar do Firebase</strong> para ver a lista de perfis salvos e continuar de qualquer dispositivo.</p>
       </div>
       <input ref={fileRef} type="file" accept=".json" onChange={loadFile} style={{display:"none"}}/>
       {cloudModalEl}
@@ -1172,7 +1207,7 @@ function App(){
           <span style={{fontSize:18}}>💰</span>
           <div style={{flex:1,minWidth:0,lineHeight:1.15}}>
             <button onClick={openCloudList} style={{background:"none",border:"none",color:T.sideText,fontSize:13,fontWeight:600,padding:0,cursor:"pointer",display:"flex",alignItems:"center",gap:4,maxWidth:"100%"}}>
-              <span style={{overflow:"hidden",textOverflow:"ellipsis",whiteSpace:"nowrap"}}>{fbProfile||jFile}</span><span style={{fontSize:9,color:T.sideDim}}>▼</span>
+              <span style={{overflow:"hidden",textOverflow:"ellipsis",whiteSpace:"nowrap"}}>{fbProfile||"sem perfil"}</span><span style={{fontSize:9,color:T.sideDim}}>▼</span>
             </button>
             <div style={{fontSize:11,color:balance>=0?"#3FBF9C":"#D4736A",fontWeight:600}}>Saldo {mShort(month)}: {fmtBRL(balance)}{syncLabel&&<span style={{color:syncSt==="error"?"#D4736A":(dirty||syncSt==="saving")?"#E0B867":"#8B93A1"}}> · {syncLabel}</span>}</div>
           </div>
@@ -1181,15 +1216,10 @@ function App(){
           <input ref={fileRef} type="file" accept=".json" onChange={loadFile} style={{display:"none"}}/>
         </div>}
         {!isMob&&<div style={{background:T.white,borderBottom:`1px solid ${T.border}`,padding:"0 24px",height:52,display:"flex",alignItems:"center",gap:10,position:"sticky",top:0,zIndex:100}}>
-          <div style={{display:"flex",alignItems:"center",gap:5,background:dirty?T.amberBg:T.muted,borderRadius:6,padding:"4px 10px",border:`1px solid ${dirty?T.amber+'55':T.border}`,flexShrink:0}}>
-            <Icon name="folder" size={13} color={dirty?T.amber:T.dim}/>
-            <span style={{fontSize:11,color:dirty?T.amber:T.dim,maxWidth:150,overflow:"hidden",textOverflow:"ellipsis",whiteSpace:"nowrap"}}>{jFile}</span>
-            {syncLabel&&<span style={{fontSize:9,color:syncColor,fontWeight:700,whiteSpace:"nowrap"}}>· {syncLabel}</span>}
-          </div>
-
           <button onClick={renameProfile} title="Clique para renomear o perfil na nuvem" style={{display:"flex",alignItems:"center",gap:5,background:T.indigoBg,borderRadius:6,padding:"4px 10px",border:`1px solid ${T.indigo}22`,flexShrink:0,cursor:"pointer",color:T.indigo,fontSize:11,fontWeight:600}}>
             <Icon name="cloud" size={13}/>{fbProfile||"sem perfil"}
           </button>
+          {syncLabel&&<span style={{fontSize:11,color:syncColor,fontWeight:600,whiteSpace:"nowrap"}}>{syncLabel}</span>}
 
           <div style={{display:"flex",gap:6,marginLeft:"auto",alignItems:"center"}}>
             <Btn variant="ghost" onClick={()=>setCatMod(true)} title="Categorias" style={{padding:"6px 9px"}}><Icon name="tag" size={14}/></Btn>
@@ -1197,9 +1227,7 @@ function App(){
             <div style={{width:1,height:18,background:T.border,margin:"0 2px"}}/>
             <Btn onClick={genPdf} color={T.purple} style={{padding:"6px 12px",fontSize:12,display:"flex",alignItems:"center",gap:6}}><Icon name="print" size={13}/>PDF</Btn>
             <Btn onClick={save} color={(dirty&&!fbProfile)?T.amber:T.slate} disabled={syncSt==="saving"} style={{padding:"6px 14px",fontSize:12}}>{syncSt==="saving"?"Salvando...":"Salvar"}</Btn>
-            <Btn variant="ghost" onClick={saveAndDownload} title="Baixar backup .json" style={{padding:"6px 9px"}}><Icon name="download" size={14}/></Btn>
             <Btn variant="ghost" onClick={openCloudList} disabled={fbBusy} title="Trocar de perfil na nuvem" style={{padding:"6px 9px"}}><Icon name="cloud" size={14}/></Btn>
-            <Btn variant="ghost" onClick={()=>fileRef.current.click()} title="Abrir arquivo .json" style={{padding:"6px 9px"}}><Icon name="folder" size={14}/></Btn>
             <input ref={fileRef} type="file" accept=".json" onChange={loadFile} style={{display:"none"}}/>
           </div>
         </div>}
@@ -1355,6 +1383,10 @@ function App(){
                       líquido: {fmtBRL(effAmount(t))}
                     </div>}
                   </div>
+                  {isP&&t.projType==="rec"&&<div style={{display:"flex",gap:2,flexShrink:0}}>
+                    <button onClick={()=>openEditTx(t)} title="Ajustar o valor deste mês" style={{background:"none",border:"none",color:T.dim,cursor:"pointer",fontSize:14,padding:"4px 5px",borderRadius:5}}>✏️</button>
+                    <button onClick={()=>stopRec(t)} title="Encerrar esta receita recorrente" style={{background:"none",border:"none",color:T.dim,cursor:"pointer",fontSize:14,padding:"4px 5px",borderRadius:5}}>⏹</button>
+                  </div>}
                   {(!isP||(isP&&t.projType==="inst"))&&<div style={{display:"flex",gap:2,flexShrink:0}}>
                     <button onClick={()=>openEditTx(t)} title={isP?"Editar todas as parcelas":"Editar"} style={{background:"none",border:"none",color:T.dim,cursor:"pointer",fontSize:14,padding:"4px 5px",borderRadius:5}} onMouseEnter={e=>e.currentTarget.style.background=T.muted} onMouseLeave={e=>e.currentTarget.style.background="none"}>✏️</button>
                     {!isP&&<button onClick={()=>delTx(t)} style={{background:"none",border:"none",color:T.dim,cursor:"pointer",fontSize:14,padding:"4px 5px",borderRadius:5}} onMouseEnter={e=>e.currentTarget.style.background=T.redBg} onMouseLeave={e=>e.currentTarget.style.background="none"}>🗑</button>}
@@ -1683,8 +1715,6 @@ function App(){
               {ic:"print",l:"Relatório PDF do mês",f:()=>{setMoreMod(false);genPdf();}},
               {ic:"cloud",l:`Trocar perfil na nuvem (atual: ${fbProfile||"nenhum"})`,f:()=>{setMoreMod(false);openCloudList();}},
               {ic:"cloud",l:"Renomear perfil na nuvem",f:()=>{setMoreMod(false);renameProfile();}},
-              {ic:"download",l:"Baixar backup .json",f:()=>{setMoreMod(false);saveAndDownload();}},
-              {ic:"folder",l:"Abrir arquivo .json",f:()=>{setMoreMod(false);fileRef.current.click();}},
             ].map(o=>(
               <button key={o.l} onClick={o.f} style={{display:"flex",alignItems:"center",gap:12,padding:"12px 12px",borderRadius:10,border:`1px solid ${T.border}`,background:T.white,color:T.text,fontSize:14,cursor:"pointer",textAlign:"left"}}>
                 <span style={{color:T.sub,display:"flex"}}><Icon name={o.ic} size={18}/></span>{o.l}
@@ -1765,6 +1795,9 @@ function App(){
           {txMod!=="new"&&txMod.groupId&&<div style={{background:"#ede9fe",borderRadius:9,padding:"10px 13px",border:"1px solid #c4b5fd",display:"flex",alignItems:"center",gap:8}}>
             <span style={{fontSize:16}}>🔗</span>
             <div style={{fontSize:11,color:"#5b21b6",fontWeight:600}}>Alterações de categoria e conta serão aplicadas em <b>todas as parcelas</b> deste grupo.</div>
+          </div>}
+          {txF.type==="income"&&txF.recurring&&<div style={{background:T.greenBg,borderRadius:9,padding:"10px 13px",border:`1px solid ${T.green}33`,fontSize:11,color:T.green,fontWeight:600,lineHeight:1.5}}>
+            {txF._fromProj?<>🔄 Ajustando a receita recorrente de <b>{mFull(txF.date.slice(0,7))}</b>. Os meses seguintes passam a usar este valor.</>:<>🔄 Receita recorrente: os meses seguintes usam o valor do último mês lançado.</>}
           </div>}
           <div><Label>Tipo</Label><div style={{display:"flex",gap:8}}>{["expense","income"].map(tp=><button key={tp} onClick={()=>{const fc=cats.find(c=>c.type===tp);setTxF(f=>({...f,type:tp,catId:fc?.id||""}));}} style={{flex:1,padding:"9px 8px",borderRadius:8,border:`2px solid ${txF.type===tp?(tp==='expense'?T.red:T.green):T.border}`,background:txF.type===tp?(tp==="expense"?T.redBg:T.greenBg):"transparent",color:txF.type===tp?(tp==="expense"?T.red:T.green):T.sub,cursor:"pointer",fontWeight:700,fontSize:12,transition:"all .15s"}}>{tp==="expense"?"💸 Gasto":"💰 Receita"}</button>)}</div></div>
           <div><Label>Descrição *</Label><Inp value={txF.desc} onChange={e=>setTxF(f=>({...f,desc:e.target.value}))} placeholder="Ex: Gasolina, Salário, Mercado..." autoFocus/></div>
