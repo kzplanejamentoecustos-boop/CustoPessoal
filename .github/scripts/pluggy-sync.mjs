@@ -35,26 +35,40 @@ async function pluggyAuth() {
 }
 
 async function listTransactions(H, accountId, from, to) {
-  const out = [];
-  // v1 paginada (page/totalPages)
-  let page = 1, r;
-  while (true) {
-    r = await http("GET", `${PLUGGY}/transactions?accountId=${accountId}&from=${from}&to=${to}&pageSize=500&page=${page}`, { headers: H });
-    if (r.status !== 200) break;
-    out.push(...(r.data.results || []));
-    if (!r.data.totalPages || page >= r.data.totalPages) return out;
-    page++;
+  // A API já mudou de formato algumas vezes: tenta variações até uma responder 200.
+  const why = [];
+  const v1 = [
+    `accountId=${accountId}&from=${from}&to=${to}&pageSize=500`,
+    `accountId=${accountId}&from=${from}&pageSize=200`,
+    `accountId=${accountId}&from=${from}`,
+    `accountId=${accountId}`,
+  ];
+  for (const base of v1) {
+    const out = [];
+    let page = 1, ok = true;
+    while (page <= 100) {
+      const r = await http("GET", `${PLUGGY}/transactions?${base}&page=${page}`, { headers: H });
+      if (r.status !== 200) { ok = false; why.push(`v1 ${r.status} ${r.data?.code || ""} ${String(r.data?.message || "").slice(0, 120)}`); break; }
+      out.push(...(r.data.results || []));
+      if (!r.data.totalPages || page >= r.data.totalPages) break;
+      page++;
+    }
+    if (ok) return out.filter(t => !from || !t.date || t.date.slice(0, 10) >= from);
   }
   // v2 com cursor (next)
-  let qs = `accountId=${accountId}&dateFrom=${from}&dateTo=${to}&pageSize=500`, guard = 0;
-  while (qs && guard++ < 50) {
-    r = await http("GET", `${PLUGGY}/v2/transactions?${qs}`, { headers: H });
-    if (r.status !== 200) throw new Error(`transações: HTTP ${r.status}`);
-    out.push(...(r.data.results || []));
-    const nx = r.data.next;
-    qs = nx ? String(nx).replace(/^.*\?/, "") : "";
+  for (const base of [`accountId=${accountId}&dateFrom=${from}&dateTo=${to}`, `accountId=${accountId}`]) {
+    const out = [];
+    let qs = base, guard = 0, ok = true;
+    while (qs && guard++ < 100) {
+      const r = await http("GET", `${PLUGGY}/v2/transactions?${qs}`, { headers: H });
+      if (r.status !== 200) { ok = false; why.push(`v2 ${r.status} ${r.data?.code || ""} ${String(r.data?.message || "").slice(0, 120)}`); break; }
+      out.push(...(r.data.results || []));
+      const nx = r.data.next;
+      qs = nx ? String(nx).replace(/^.*\?/, "") : "";
+    }
+    if (ok) return out.filter(t => !from || !t.date || t.date.slice(0, 10) >= from);
   }
-  return out;
+  throw new Error(`transações: ${why[0] || "falhou"}`);
 }
 
 async function fbSignIn() {
