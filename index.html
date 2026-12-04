@@ -416,7 +416,7 @@ ${txs.length===0?`<div class='section'><p style="color:#94a3b8;text-align:center
 // ── sincronização entre aparelhos ──
 // Cada aparelho guarda a última versão que veio da nuvem ("base"). Ao salvar, se outra pessoa salvou
 // no meio do caminho, as duas versões são mescladas item a item (por id), em vez de uma apagar a outra.
-const SYNC_ARR=["transactions","goals","bills","assets","categories","payAccounts","cardPayments"];
+const SYNC_ARR=["transactions","goals","bills","assets","categories","payAccounts","cardPayments","bankIgnored"];
 const jsEq=(a,b)=>JSON.stringify(a)===JSON.stringify(b);
 const stripMeta=d=>{const o={};Object.keys(d||{}).forEach(k=>{if(k[0]!=="_")o[k]=d[k];});return o;};
 function mergeArr(base,local,remote){
@@ -942,7 +942,8 @@ function App(){
     try{await window.FB.signOut(window.FB.auth);}catch{}
     setAccessMod(false);setMoreMod(false);setLgMode("in");setLgErr("");setFbProfile("");baseRef.current=null;revRef.current=0;setState({...INIT});setDirty(false);setLoaded(false);
   };
-  const rulesText=uids=>`rules_version = '2';
+  const[roboUid,setRoboUid]=useState(()=>lsGet("fc_roboUid")||"");
+  const rulesText=(uids,robo)=>`rules_version = '2';
 service cloud.firestore {
   match /databases/{database}/documents {
     match /{col}/{rest=**} {
@@ -952,7 +953,13 @@ service cloud.firestore {
         && request.auth.uid in [${uids.filter(Boolean).map(u=>`'${u}'`).join(", ")}];
       // Planejador de Viagem: continua como hoje (sem login)
       allow read, write: if col == 'Planejador de Viagem';
-    }
+    }${robo?`
+    // Robô do Open Finance: só a área "banco" de cada perfil
+    match /{col}/{perfil}/banco/{d} {
+      allow read, write: if col == 'Controle Financeiro Pessoal 01'
+        && request.auth != null
+        && request.auth.uid == '${robo}';
+    }`:""}
   }
 }`;
   const copyText=async(txt,msg)=>{
@@ -972,8 +979,9 @@ service cloud.firestore {
         <Label>Regra de segurança do Firebase</Label>
         <p style={{fontSize:12,color:T.sub,lineHeight:1.5,marginBottom:8}}>Libera os dados do FinControl só para vocês dois e mantém o Planejador de Viagem funcionando como hoje. Cole aqui o ID de acesso da outra pessoa (ela vê o dela neste mesmo menu), depois copie a regra e cole no Firebase em <b>Firestore Database → Regras</b> → <b>Publicar</b>.</p>
         <Inp value={otherUid} onChange={e=>{const v=e.target.value.trim();setOtherUid(v);lsSet("fc_otherUid",v);}} placeholder="ID de acesso da outra pessoa"/>
-        <textarea readOnly value={rulesText([authUser.uid,otherUid])} rows={9} style={{...inp,marginTop:8,fontFamily:"ui-monospace,Menlo,monospace",fontSize:11,resize:"vertical"}}/>
-        <Btn onClick={()=>copyText(rulesText([authUser.uid,otherUid]),"📋 Regra copiada")} style={{width:"100%",marginTop:8,padding:10}}>Copiar regra</Btn>
+        <Inp value={roboUid} onChange={e=>{const v=e.target.value.trim();setRoboUid(v);lsSet("fc_roboUid",v);}} placeholder="ID do robô do Open Finance (opcional)" style={{marginTop:8}}/>
+        <textarea readOnly value={rulesText([authUser.uid,otherUid],roboUid)} rows={9} style={{...inp,marginTop:8,fontFamily:"ui-monospace,Menlo,monospace",fontSize:11,resize:"vertical"}}/>
+        <Btn onClick={()=>copyText(rulesText([authUser.uid,otherUid],roboUid),"📋 Regra copiada")} style={{width:"100%",marginTop:8,padding:10}}>Copiar regra</Btn>
       </div>
       <Btn variant="danger" onClick={doLogout} style={{padding:10}}>Sair deste aparelho</Btn>
     </div>
@@ -1139,6 +1147,7 @@ service cloud.firestore {
           {t.installments>1&&<Chip color={T.blue} style={{fontSize:10}}>{t.installmentOf}/{t.installments}</Chip>}
           {t.recurring&&<Chip color={T.green} style={{fontSize:10}}>fixa</Chip>}
           {isP&&<Chip color={T.indigo} style={{fontSize:10}}>previsto</Chip>}
+          {t.extId&&<Chip color={T.slate} style={{fontSize:10}}>🏦 banco</Chip>}
         </div>
       </div>
       <div style={{textAlign:"right",flexShrink:0}}>
@@ -1159,6 +1168,116 @@ service cloud.firestore {
       <div style={{padding:"4px 4px 6px",fontSize:12,fontWeight:700,color:T.sub}}>{dayLbl(d)}</div>
       <div style={{background:T.white,borderRadius:12,border:`1px solid ${T.border}`,overflow:"hidden"}}>{items.map(txRow)}</div>
     </div>);
+  };
+
+  // ── Open Finance: dados que o robô grava em {perfil}/banco/dados ──
+  const[bank,setBank]=useState(null);
+  React.useEffect(()=>{
+    if(!fbProfile||!authUser){setBank(null);return;}
+    let un=()=>{},alive=true;
+    fbAssertReady().then(()=>{
+      if(!alive)return;
+      un=window.FB.onSnapshot(window.FB.doc(window.FB.db,FB_COLLECTION,fbProfile,"banco","dados"),snap=>{
+        if(!snap.exists()){setBank(null);return;}
+        try{setBank(JSON.parse(snap.data().json));}catch{setBank(null);}
+      },err=>console.warn("[banco]",err));
+    }).catch(()=>{});
+    return()=>{alive=false;un();};
+  },[fbProfile,authUser]);
+  const BANK_EXP=[[/food|grocer|supermarket|restaurant|bakery|meal|aliment|mercad|ifood|padaria|lanch|a[cç]ougue/i,/aliment/i],
+    [/transport|taxi|ride|uber|99app|gas station|fuel|parking|toll|combust|posto|estacion|ped[aá]gio/i,/transp/i],
+    [/hous|rent|condo|aluguel|morad|utilit|electric|water|energia|[aá]gua|internet|telecom|condom/i,/morad/i],
+    [/health|pharm|drug|hospital|clinic|dent|farm[aá]c|drogaria|sa[uú]de/i,/sa[uú]de/i],
+    [/educat|school|course|book|livr|escola|curso|faculdade/i,/educa/i],
+    [/leisure|entertain|travel|cinema|game|lazer|viag|hotel|airline/i,/lazer/i],
+    [/cloth|apparel|fashion|roupa|vestu|cal[cç]ad/i,/roupa/i],
+    [/subscri|stream|digital serv|netflix|spotify|assinat|apple\.com|google/i,/assina/i]];
+  const BANK_INC=[[/salary|payroll|sal[aá]rio|proventos|folha/i,/sal[aá]r/i],[/invest|yield|interest|dividend|rendiment|resgate/i,/invest/i]];
+  const guessCat=(bt,type)=>{
+    const txt=`${bt.category||""} ${bt.desc||""}`,pool=cats.filter(c=>c.type===type);
+    for(const[re,cr] of (type==="income"?BANK_INC:BANK_EXP)){if(re.test(txt)){const c=pool.find(c=>cr.test(c.name));if(c)return c.id;}}
+    return(pool.find(c=>/outr/i.test(c.name))||pool[0]||{}).id||"";
+  };
+  const daysDiff=(a,b)=>Math.abs((new Date(a+"T12:00:00")-new Date(b+"T12:00:00"))/864e5);
+  const isBillPay=d=>/fatura|pag(to|amento)?\.?\s*(de\s*)?cart/i.test(d||"")&&/pag|fatura/i.test(d||"");
+  const addMonthsDate=(d,n)=>{const[y,m,dd]=d.split("-").map(Number);const last=new Date(y,m-1+n+1,0).getDate();const x=new Date(y,m-1+n,Math.min(dd,last));return`${x.getFullYear()}-${String(x.getMonth()+1).padStart(2,"0")}-${String(x.getDate()).padStart(2,"0")}`;};
+  const calcAtual=(id,txs,cps,acc)=>{
+    let v=+acc.saldoInicial||0;
+    txs.forEach(t=>{
+      if(t.type==="transfer"){if(!isPaid(t))return;if(t.fromId===id)v-=t.amount;if(t.toId===id)v+=t.amount;return;}
+      if(t.payAccId!==id||!isPaid(t))return;v+=t.type==="income"?t.amount:-effAmount(t);
+    });
+    cps.forEach(p=>{if(p.accountId===id)v-=p.amount;});
+    return v;
+  };
+  const computeImport=(bk,st)=>{
+    const links=st.bankLinks||{},accs=st.payAccounts||DEF_PAY;
+    const ign=new Set((st.bankIgnored||[]).map(x=>x.id));
+    const txs=[...st.transactions],cps=[...(st.cardPayments||[])];
+    const have=new Set([...txs.filter(t=>t.extId).map(t=>t.extId),...cps.filter(p=>p.extId).map(p=>p.extId)]);
+    const linkedCards=Object.values(links).filter(L=>L&&L.appId&&isCard(accs.find(a=>a.id===L.appId)));
+    let added=0,matched=0;
+    (bk.transactions||[]).slice().sort((a,b)=>(a.date||"").localeCompare(b.date||"")).forEach(bt=>{
+      const L=links[bt.accountId];if(!L||!L.appId||!bt.date)return;
+      if(L.since&&bt.date<L.since)return;
+      if(have.has(bt.id)||ign.has(bt.id))return;
+      const pa=(bk.accounts||[]).find(a=>a.id===bt.accountId),credit=pa?.type==="CREDIT";
+      if(!accs.find(a=>a.id===L.appId))return;
+      const amt=Math.round(Math.abs(+bt.amount||0)*100)/100;if(!amt)return;
+      let type;
+      if(credit){if(bt.amount<0)return;type="expense";}         // no cartão: valores negativos são pagamento/estorno
+      else{
+        type=bt.amount<0?"expense":"income";
+        if(type==="expense"&&linkedCards.length&&isBillPay(bt.desc)){ // pagamento de fatura vira pagamento do cartão
+          cps.push({id:"bkp_"+bt.id,extId:bt.id,cardId:linkedCards[0].appId,month:bt.date.slice(0,7),accountId:L.appId,amount:amt,date:bt.date});
+          have.add(bt.id);added++;return;
+        }
+      }
+      let date=bt.date;
+      if(credit&&bt.instTotal>1&&bt.inst>1&&bt.purchaseDate&&bt.date===bt.purchaseDate)date=addMonthsDate(bt.date,bt.inst-1);
+      const i=txs.findIndex(t=>!t.extId&&t.payAccId===L.appId&&t.type===type&&Math.abs((+t.amount||0)-amt)<0.005&&t.date&&daysDiff(t.date,date)<=4);
+      if(i>=0){txs[i]={...txs[i],extId:bt.id,...(credit?{}:{paid:true})};matched++;}
+      else{
+        txs.push({id:"bk_"+bt.id,extId:bt.id,desc:bt.desc||"Lançamento do banco",amount:amt,type,date,catId:guessCat(bt,type),payAccId:L.appId,
+          paid:credit?null:bt.status!=="PENDING",recurring:false,dedupCard:false,dedupCardAmount:null,
+          ...(bt.instTotal>1?{installments:bt.instTotal,installmentOf:bt.inst||1}:{})});
+        added++;
+      }
+      have.add(bt.id);
+    });
+    const accs2=accs.map(a=>({...a}));
+    (bk.accounts||[]).forEach(pa=>{
+      const L=links[pa.id];if(!L||!L.appId)return;const a=accs2.find(x=>x.id===L.appId);if(!a)return;
+      if(isCard(a)){
+        if(pa.creditLimit)a.limite=pa.creditLimit;
+        if(pa.dueDate)a.vencDay=+pa.dueDate.slice(8,10);
+        if(pa.closeDate)a.fechDay=+pa.closeDate.slice(8,10);
+      }else if(typeof pa.balance==="number"&&L.syncBalance!==false){
+        const cur=calcAtual(a.id,txs,cps,a);
+        a.saldoInicial=Math.round(((+a.saldoInicial||0)+(pa.balance-cur))*100)/100;
+      }
+    });
+    return{transactions:txs,cardPayments:cps,payAccounts:accs2,added,matched};
+  };
+  const runImport=manual=>{
+    if(!bank)return;
+    const r=computeImport(bank,state);
+    const changed=r.added||r.matched||!jsEq(r.payAccounts,payAccs);
+    if(!changed){if(manual)notify("✓ Tudo em dia com o banco");return;}
+    upd({transactions:r.transactions,cardPayments:r.cardPayments,payAccounts:r.payAccounts,bankLastImport:bank.updatedAt});
+    notify(`🏦 Banco: ${r.added} novo(s), ${r.matched} conferido(s) com o que já estava lançado`,T.blue,4500);
+  };
+  React.useEffect(()=>{
+    if(!loaded||!bank||!Object.values(state.bankLinks||{}).some(L=>L&&L.appId))return;
+    if(state.bankLastImport===bank.updatedAt)return;
+    const t=setTimeout(()=>runImport(false),1200);return()=>clearTimeout(t);
+  },[bank,loaded,state.bankLinks,state.bankLastImport]);
+  const setLink=(pid,patch)=>{const cur=(state.bankLinks||{})[pid]||{since:`${mNow()}-01`};upd({bankLinks:{...(state.bankLinks||{}),[pid]:{...cur,...patch}},bankLastImport:null});};
+  const linkNew=pa=>{
+    const card=pa.type==="CREDIT",id="pa"+Date.now();
+    const acc={id,name:(pa.name||"Conta")+(pa.number?` ·${pa.number}`:""),icon:card?"💳":"🏦",color:card?"#7c3aed":"#127A5B",tipo:card?"cartao":"outro",saldoInicial:0,
+      limite:card?(pa.creditLimit||0):0,vencDay:card?(pa.dueDate?+pa.dueDate.slice(8,10):10):null,fechDay:card?(pa.closeDate?+pa.closeDate.slice(8,10):null):null};
+    upd({payAccounts:[...payAccs,acc],bankLinks:{...(state.bankLinks||{}),[pa.id]:{appId:id,since:`${mNow()}-01`}},bankLastImport:null});
   };
 
   const filteredExp=filteredTx.filter(t=>t.type==="expense").reduce((a,t)=>a+effAmount(t),0);
@@ -1308,8 +1427,9 @@ service cloud.firestore {
     const k=recKey(t);
     upd({transactions:state.transactions.map(x=>x.recurring&&x.type==="income"&&recKey(x)===k?{...x,recEnd:mk}:x)});
   };
-  const delTx=t=>upd({transactions:state.transactions.filter(x=>x.id!==t.id)});
-  const delGrp=t=>upd({transactions:state.transactions.filter(x=>x.groupId!==t.groupId)});
+  const ignoreExt=ids=>ids.length?{bankIgnored:[...(state.bankIgnored||[]),...ids.map(id=>({id}))]}:{};
+  const delTx=t=>upd({transactions:state.transactions.filter(x=>x.id!==t.id),...ignoreExt(t.extId?[t.extId]:[])});
+  const delGrp=t=>upd({transactions:state.transactions.filter(x=>x.groupId!==t.groupId),...ignoreExt(state.transactions.filter(x=>x.groupId===t.groupId&&x.extId).map(x=>x.extId))});
 
   // ── Importar compras parceladas de texto colado da fatura ──
   const openImportMod=()=>{
@@ -1736,6 +1856,45 @@ service cloud.firestore {
                     {f.items.length===0?<p style={{padding:16,fontSize:12,color:T.dim}}>Nenhuma compra nesta fatura.</p>:f.items.map(txRow)}
                   </div>}
                 </div>;})}
+            </div>
+            <div style={{marginTop:24}}>
+              <div style={{display:"flex",alignItems:"center",marginBottom:8,gap:8}}>
+                <p style={{flex:1,fontSize:12,fontWeight:700,color:T.sub,textTransform:"uppercase",letterSpacing:.5}}>Bancos conectados · Open Finance</p>
+                {bank&&<Btn variant="ghost" onClick={()=>runImport(true)} style={{padding:"6px 12px",fontSize:12}}>Importar agora</Btn>}
+              </div>
+              {!bank?<div style={{padding:16,fontSize:12,color:T.dim,background:T.white,borderRadius:12,border:`1px solid ${T.border}`,lineHeight:1.6}}>
+                Nenhum dado do banco ainda. Quando a sincronização automática rodar (3 vezes por dia), as contas e cartões do banco aparecem aqui para você vincular às contas do app.
+              </div>:<div style={{background:T.white,borderRadius:12,border:`1px solid ${T.border}`,overflow:"hidden"}}>
+                <div style={{fontSize:11,color:T.dim,padding:"10px 14px",borderBottom:`1px solid ${T.muted}`}}>
+                  Atualizado em {new Date(bank.updatedAt).toLocaleString("pt-BR",{day:"2-digit",month:"2-digit",hour:"2-digit",minute:"2-digit"})}
+                  {(bank.items||[]).some(i=>i.status&&!/UPDATED|SUCCESS/i.test(i.status))&&<span style={{color:T.amber,fontWeight:600}}> · alguma conexão precisa de atenção no Meu Pluggy</span>}
+                  {bank.errors?.length?<span style={{color:T.amber}}> · {bank.errors.length} aviso(s)</span>:null}
+                </div>
+                {(bank.accounts||[]).length===0&&<p style={{padding:14,fontSize:12,color:T.dim}}>Nenhuma conta veio do banco.</p>}
+                {(bank.accounts||[]).map(pa=>{const L=(state.bankLinks||{})[pa.id]||{},credit=pa.type==="CREDIT",opts=credit?cards:accounts;
+                  const n=(bank.transactions||[]).filter(t=>t.accountId===pa.id).length;
+                  return<div key={pa.id} style={{padding:"12px 14px",borderBottom:`1px solid ${T.muted}`}}>
+                    <div style={{display:"flex",alignItems:"center",gap:10,marginBottom:8}}>
+                      <span style={{fontSize:18}}>{credit?"💳":"🏦"}</span>
+                      <div style={{flex:1,minWidth:0}}>
+                        <div style={{fontSize:13,fontWeight:700,overflow:"hidden",textOverflow:"ellipsis",whiteSpace:"nowrap"}}>{pa.name}{pa.number?` ·${pa.number}`:""}</div>
+                        <div style={{fontSize:11,color:T.dim}}>{pa.bankName||(credit?"Cartão de crédito":"Conta")} · {n} lançamento(s)</div>
+                      </div>
+                      <div style={{textAlign:"right",fontSize:13,fontWeight:700}}>{credit?(pa.creditLimit?<span style={{color:T.sub,fontWeight:600,fontSize:11}}>limite {fmtBRL(pa.creditLimit)}</span>:null):fmtBRL(pa.balance)}</div>
+                    </div>
+                    <div style={{display:"grid",gridTemplateColumns:"1fr 1fr",gap:8}}>
+                      <div><div style={{fontSize:10,color:T.dim,marginBottom:3}}>Vincular a</div>
+                        <Sel value={L.appId||""} onChange={e=>e.target.value==="__new"?linkNew(pa):setLink(pa.id,{appId:e.target.value})} style={{padding:"7px 9px"}}>
+                          <option value="">Não importar</option>
+                          {opts.map(o=><option key={o.id} value={o.id}>{o.icon} {o.name}</option>)}
+                          <option value="__new">+ Criar {credit?"cartão":"conta"} no app</option>
+                        </Sel></div>
+                      <div><div style={{fontSize:10,color:T.dim,marginBottom:3}}>Importar a partir de</div>
+                        <Inp type="date" value={L.since||`${mNow()}-01`} disabled={!L.appId} onChange={e=>setLink(pa.id,{since:e.target.value})} style={{padding:"7px 9px"}}/></div>
+                    </div>
+                  </div>;})}
+                <p style={{fontSize:11,color:T.dim,padding:"10px 14px",lineHeight:1.5}}>Ao vincular, os lançamentos do banco entram sozinhos. Se você já tinha lançado o mesmo valor na mesma conta (até 4 dias de diferença), o app só marca como conferido, sem duplicar. O saldo da conta passa a seguir o do banco.</p>
+              </div>}
             </div>
           </div>
         )}

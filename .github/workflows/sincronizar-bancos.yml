@@ -1,0 +1,32 @@
+name: Sincronizar bancos (Open Finance)
+
+on:
+  schedule:
+    - cron: "23 9,15,21 * * *"   # 06:23, 12:23 e 18:23 (horário de Brasília)
+  workflow_dispatch: {}
+
+permissions:
+  contents: read
+
+concurrency:
+  group: sincronizar-bancos
+  cancel-in-progress: false
+
+jobs:
+  sync:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+      - name: Buscar dados no Pluggy e gravar no Firebase
+        run: node .github/scripts/pluggy-sync.mjs
+        env:
+          PLUGGY_CLIENT_ID: ${{ secrets.PLUGGY_CLIENT_ID }}
+          PLUGGY_CLIENT_SECRET: ${{ secrets.PLUGGY_CLIENT_SECRET }}
+          PLUGGY_ITEM_IDS: ${{ secrets.PLUGGY_ITEM_IDS }}
+          FB_ROBO_EMAIL: ${{ secrets.FB_ROBO_EMAIL }}
+          FB_ROBO_SENHA: ${{ secrets.FB_ROBO_SENHA }}
+          FIN_PERFIL: ${{ secrets.FIN_PERFIL }}
