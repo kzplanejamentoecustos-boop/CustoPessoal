@@ -945,9 +945,13 @@ function App(){
   const rulesText=uids=>`rules_version = '2';
 service cloud.firestore {
   match /databases/{database}/documents {
-    match /{document=**} {
-      allow read, write: if request.auth != null
+    match /{col}/{rest=**} {
+      // FinControl: só vocês dois, com login
+      allow read, write: if col == 'Controle Financeiro Pessoal 01'
+        && request.auth != null
         && request.auth.uid in [${uids.filter(Boolean).map(u=>`'${u}'`).join(", ")}];
+      // Planejador de Viagem: continua como hoje (sem login)
+      allow read, write: if col == 'Planejador de Viagem';
     }
   }
 }`;
@@ -966,7 +970,7 @@ service cloud.firestore {
       </div>
       <div>
         <Label>Regra de segurança do Firebase</Label>
-        <p style={{fontSize:12,color:T.sub,lineHeight:1.5,marginBottom:8}}>Libera os dados só para vocês dois. Cole aqui o ID de acesso da outra pessoa (ela vê o dela neste mesmo menu), depois copie a regra e cole no Firebase em <b>Firestore Database → Regras</b> → <b>Publicar</b>.</p>
+        <p style={{fontSize:12,color:T.sub,lineHeight:1.5,marginBottom:8}}>Libera os dados do FinControl só para vocês dois e mantém o Planejador de Viagem funcionando como hoje. Cole aqui o ID de acesso da outra pessoa (ela vê o dela neste mesmo menu), depois copie a regra e cole no Firebase em <b>Firestore Database → Regras</b> → <b>Publicar</b>.</p>
         <Inp value={otherUid} onChange={e=>{const v=e.target.value.trim();setOtherUid(v);lsSet("fc_otherUid",v);}} placeholder="ID de acesso da outra pessoa"/>
         <textarea readOnly value={rulesText([authUser.uid,otherUid])} rows={9} style={{...inp,marginTop:8,fontFamily:"ui-monospace,Menlo,monospace",fontSize:11,resize:"vertical"}}/>
         <Btn onClick={()=>copyText(rulesText([authUser.uid,otherUid]),"📋 Regra copiada")} style={{width:"100%",marginTop:8,padding:10}}>Copiar regra</Btn>
