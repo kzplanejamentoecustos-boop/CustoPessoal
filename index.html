@@ -74,7 +74,7 @@ button{-webkit-tap-highlight-color:transparent;touch-action:manipulation}
 <script type="module">
   // ── Firebase (Firestore) — documento único, sem autenticação ──
   import { initializeApp } from "https://www.gstatic.com/firebasejs/12.19.0/firebase-app.js";
-  import { getFirestore, collection, doc, getDoc, getDocs, setDoc } from "https://www.gstatic.com/firebasejs/12.19.0/firebase-firestore.js";
+  import { getFirestore, collection, doc, getDoc, getDocs, setDoc, onSnapshot, runTransaction } from "https://www.gstatic.com/firebasejs/12.19.0/firebase-firestore.js";
 
   const firebaseConfig = {
     apiKey: "AIzaSyCzG2KoldGv640TCyYLjNlqmhWTpIbMRL8",
@@ -96,6 +96,8 @@ button{-webkit-tap-highlight-color:transparent;touch-action:manipulation}
     getDoc,
     getDocs,
     setDoc,
+    onSnapshot,
+    runTransaction,
     ready: true
   };
   window.dispatchEvent(new Event("fb-ready"));
@@ -394,6 +396,42 @@ ${txs.length===0?`<div class='section'><p style="color:#94a3b8;text-align:center
 </body></html>`;
 }
 
+// ── sincronização entre aparelhos ──
+// Cada aparelho guarda a última versão que veio da nuvem ("base"). Ao salvar, se outra pessoa salvou
+// no meio do caminho, as duas versões são mescladas item a item (por id), em vez de uma apagar a outra.
+const SYNC_ARR=["transactions","goals","bills","assets","categories","payAccounts"];
+const jsEq=(a,b)=>JSON.stringify(a)===JSON.stringify(b);
+const stripMeta=d=>{const o={};Object.keys(d||{}).forEach(k=>{if(k[0]!=="_")o[k]=d[k];});return o;};
+function mergeArr(base,local,remote){
+  const key=x=>String(x&&x.id);
+  const B=new Map((base||[]).map(x=>[key(x),x])),L=new Map((local||[]).map(x=>[key(x),x]));
+  const out=new Map((remote||[]).map(x=>[key(x),x]));
+  L.forEach((v,k)=>{const b=B.get(k);if(!b||!jsEq(b,v))out.set(k,v);});   // criado ou alterado aqui
+  B.forEach((v,k)=>{if(!L.has(k))out.delete(k);});                          // apagado aqui
+  return[...out.values()];
+}
+function mergeMap2(base,local,remote){ // billPayments: {mês:{idConta:true}}
+  const SEP="\u0001";
+  const flat=o=>{const m=new Map();Object.entries(o||{}).forEach(([mk,v])=>Object.entries(v||{}).forEach(([id,x])=>m.set(mk+SEP+id,x)));return m;};
+  const B=flat(base),L=flat(local),out=flat(remote);
+  L.forEach((v,k)=>{if(!B.has(k)||!jsEq(B.get(k),v))out.set(k,v);});
+  B.forEach((v,k)=>{if(!L.has(k))out.delete(k);});
+  const res={};out.forEach((v,k)=>{const[mk,id]=k.split(SEP);(res[mk]=res[mk]||{})[id]=v;});
+  return res;
+}
+function mergeData(base,local,remote){
+  base=base||{};const out={...remote};
+  new Set([...Object.keys(local||{}),...Object.keys(remote||{})]).forEach(k=>{
+    if(SYNC_ARR.includes(k))out[k]=mergeArr(base[k],local[k],remote[k]);
+    else if(k==="billPayments")out[k]=mergeMap2(base[k],local[k],remote[k]);
+    else if(!jsEq(local[k],base[k]))out[k]=local[k];
+  });
+  return out;
+}
+const lsGet=k=>{try{return localStorage.getItem(k);}catch{return null;}};
+const lsSet=(k,v)=>{try{v==null?localStorage.removeItem(k):localStorage.setItem(k,v);}catch{}};
+const DEVICE_ID=lsGet("fc_device")||(()=>{const d=Math.random().toString(36).slice(2,10);lsSet("fc_device",d);return d;})();
+
 // ── detecção de celular ──
 const MOB_Q="(max-width:767px)";
 function useIsMobile(){
@@ -639,7 +677,9 @@ function App(){
   const[payFrm,setPayFrm]=useState(blankPay);
 
   const notify=(msg,c=T.green,ms=3000)=>{setToast({msg,c});setTimeout(()=>setToast(null),ms);};
-  const upd=useCallback(p=>{setState(s=>({...s,...p}));setDirty(true);},[]);
+  const editVerRef=useRef(0);   // sobe a cada alteração feita neste aparelho
+  const savedVerRef=useRef(0);  // última versão de edição já gravada na nuvem
+  const upd=useCallback(p=>{editVerRef.current++;setState(s=>({...s,...p}));setDirty(true);},[]);
 
   const cats=state.categories||[];
   const payAccs=state.payAccounts||DEF_PAY;
@@ -650,7 +690,7 @@ function App(){
   const bills=state.bills||[];
   const billPay=state.billPayments||{};
 
-  const loadFile=async e=>{const f=e.target.files[0];if(!f)return;try{const d=await rdJson(f);if(!d.categories)d.categories=DEF_CATS;if(!d.bills)d.bills=[];if(!d.billPayments)d.billPayments={};if(!d.payAccounts)d.payAccounts=DEF_PAY;if(!d.assets)d.assets=[];setState(d);setJFile(f.name);setDirty(false);setLoaded(true);notify(`✅ "${f.name}" carregado`);}catch(err){notify("❌ "+err,T.red);}e.target.value="";};
+  const loadFile=async e=>{const f=e.target.files[0];if(!f)return;try{const d=await rdJson(f);if(!d.categories)d.categories=DEF_CATS;if(!d.bills)d.bills=[];if(!d.billPayments)d.billPayments={};if(!d.payAccounts)d.payAccounts=DEF_PAY;if(!d.assets)d.assets=[];setState(d);setJFile(f.name);setDirty(false);setLoaded(true);detachCloud();notify(`✅ "${f.name}" carregado`);}catch(err){notify("❌ "+err,T.red);}e.target.value="";};
 
   // ── Firebase (Firestore): coleção "Controle Financeiro Pessoal 01", 1 documento por perfil, sem login ──
   const FB_COLLECTION="Controle Financeiro Pessoal 01";
@@ -662,6 +702,15 @@ function App(){
   const [cloudList,setCloudList]=useState([]);
   const [cloudLoading,setCloudLoading]=useState(false);
   const [cloudNameV,setCloudNameV]=useState("");
+  const [syncSt,setSyncSt]=useState("idle"); // idle | saving | saved | error
+  const stateRef=useRef(state);stateRef.current=state;
+  const fbProfileRef=useRef("");fbProfileRef.current=fbProfile;
+  const baseRef=useRef(null);   // última versão vinda da nuvem (sem metadados)
+  const revRef=useRef(0);       // número da revisão dessa versão
+  const savingRef=useRef(false);
+  const pendingRemoteRef=useRef(null);
+  const saveTimerRef=useRef(null);
+  const detachCloud=()=>{setFbProfile("");baseRef.current=null;revRef.current=0;pendingRemoteRef.current=null;setSyncSt("idle");lsSet("fc_lastProfile",null);};
 
   const fbAssertReady=async()=>{await fbWait();if(!window.FB)throw new Error("Firebase não inicializou (script bloqueado por adblock/rede?).");};
   const fbDocRef=name=>window.FB.doc(window.FB.db,FB_COLLECTION,name);
@@ -695,6 +744,8 @@ function App(){
   };
   const sanitizeProfileName=n=>(n||"").trim().replace(/[\/\\]/g,"-").replace(/\s+/g," ").slice(0,150);
   const applyLoadedData=d=>{
+    baseRef.current=stripMeta(d);revRef.current=d._rev||0;d=stripMeta(d);
+    editVerRef.current=0;savedVerRef.current=0;setSyncSt("saved");
     if(!d.categories)d.categories=DEF_CATS;if(!d.bills)d.bills=[];if(!d.billPayments)d.billPayments={};if(!d.payAccounts)d.payAccounts=DEF_PAY;if(!d.assets)d.assets=[];
     setState(d);setJFile("fincontrol-dados.json");setDirty(false);setLoaded(true);
   };
@@ -704,7 +755,7 @@ function App(){
     setFbBusy(true);
     try{
       const d=await loadFirebaseByName(name);
-      applyLoadedData(d);setFbProfile(name);setCloudMod(false);
+      applyLoadedData(d);setFbProfile(name);setCloudMod(false);lsSet("fc_lastProfile",name);
       notify(`☁️ Perfil "${name}" carregado`);
     }catch(err){notify("❌ "+(err.message||err),T.red,6000);}
     setFbBusy(false);
@@ -717,22 +768,106 @@ function App(){
   };
   const renameProfile=()=>{
     const name=sanitizeProfileName(window.prompt("Nome do perfil no Firebase — não use \"/\":",fbProfile));
-    if(name)setFbProfile(name);
+    if(name&&name!==fbProfile){setFbProfile(name);baseRef.current=null;revRef.current=0;editVerRef.current++;setDirty(true);lsSet("fc_lastProfile",name);}
   };
-  const save=async()=>{
+  // ── Salvamento automático ──
+  // Grava ~1,5 s depois da última alteração. Usa transação: se a outra pessoa salvou nesse meio tempo,
+  // mescla as duas versões em vez de sobrescrever. Nunca mexe no que está sendo digitado num formulário.
+  const saveCloud=async(profile,manual=false)=>{
+    if(!profile)return;
+    if(savingRef.current){scheduleSave(800);return;}
+    savingRef.current=true;setSyncSt("saving");
+    const ver=editVerRef.current;
+    const sent=stripMeta(stateRef.current);
+    try{
+      await fbAssertReady();
+      const ref=fbDocRef(profile);
+      let finalData=sent,newRev=1,merged=false;
+      await fbCall(window.FB.runTransaction(window.FB.db,async tx=>{
+        const snap=await tx.get(ref);
+        const remote=snap.exists()?snap.data():null;
+        const rRev=remote?(remote._rev||0):0;
+        finalData=sent;merged=false;
+        if(remote&&baseRef.current&&rRev!==revRef.current){finalData=mergeData(baseRef.current,sent,stripMeta(remote));merged=true;}
+        newRev=rRev+1;
+        tx.set(ref,{...finalData,_rev:newRev,_by:DEVICE_ID,_updatedAt:new Date().toISOString()});
+      }),15000);
+      baseRef.current=finalData;revRef.current=newRev;
+      // traz o que veio do outro aparelho, preservando o que foi alterado aqui durante o salvamento
+      if(merged)setState(cur=>mergeData(sent,stripMeta(cur),finalData));
+      savedVerRef.current=ver;
+      if(editVerRef.current===ver)setDirty(false);
+      setSyncSt("saved");
+      lsSet("fc_lastProfile",profile);
+      if(manual)notify(`☁️ Salvo no perfil "${profile}"`);
+      else if(merged)notify("🔄 Juntado com as alterações do outro aparelho",T.blue,2500);
+    }catch(err){
+      console.warn("[Firebase] erro ao salvar:",err);
+      setSyncSt("error");
+      if(manual)notify("❌ Firebase falhou: "+(err.message||err),T.red,6000);
+      savingRef.current=false;scheduleSave(8000);return;
+    }
+    savingRef.current=false;
+    if(editVerRef.current!==savedVerRef.current)scheduleSave(600);
+  };
+  const scheduleSave=(ms=1500)=>{
+    clearTimeout(saveTimerRef.current);
+    saveTimerRef.current=setTimeout(()=>{const p=fbProfileRef.current;if(p&&editVerRef.current!==savedVerRef.current)saveCloud(p);},ms);
+  };
+  React.useEffect(()=>{if(dirty&&fbProfile)scheduleSave();},[state,dirty,fbProfile]);
+  // ao sair do app / trocar de aba no celular, grava na hora
+  React.useEffect(()=>{
+    const flush=()=>{const p=fbProfileRef.current;if(document.visibilityState==="hidden"&&p&&editVerRef.current!==savedVerRef.current){clearTimeout(saveTimerRef.current);saveCloud(p);}};
+    const online=()=>scheduleSave(300);
+    document.addEventListener("visibilitychange",flush);window.addEventListener("online",online);
+    return()=>{document.removeEventListener("visibilitychange",flush);window.removeEventListener("online",online);};
+  },[]);
+
+  // ── Recebe em tempo real o que a outra pessoa salvou ──
+  // Se houver um campo em edição, espera terminar; se houver alterações locais ainda não gravadas, mescla.
+  const applyRemote=()=>{
+    const d=pendingRemoteRef.current;if(!d)return;
+    if(savingRef.current){setTimeout(applyRemote,700);return;}
+    const ae=document.activeElement;
+    if(ae&&/^(INPUT|TEXTAREA|SELECT)$/.test(ae.tagName)){setTimeout(applyRemote,1200);return;}
+    pendingRemoteRef.current=null;
+    if((d._rev||0)<=revRef.current)return;
+    const remote=stripMeta(d);
+    const hasLocal=editVerRef.current!==savedVerRef.current;
+    const next=hasLocal?mergeData(baseRef.current||{},stripMeta(stateRef.current),remote):remote;
+    baseRef.current=remote;revRef.current=d._rev||0;
+    setState(next);
+    if(d._by!==DEVICE_ID)notify("🔄 Atualizado pelo outro aparelho",T.blue,2500);
+  };
+  React.useEffect(()=>{
+    if(!fbProfile)return;
+    let unsub=()=>{},alive=true;
+    fbAssertReady().then(()=>{
+      if(!alive||!window.FB?.onSnapshot)return;
+      unsub=window.FB.onSnapshot(fbDocRef(fbProfile),snap=>{
+        if(!snap.exists()||snap.metadata.hasPendingWrites)return;
+        const d=snap.data();
+        if((d._rev||0)<=revRef.current)return;
+        pendingRemoteRef.current=d;applyRemote();
+      },err=>console.warn("[Firebase] escuta:",err));
+    }).catch(()=>{});
+    return()=>{alive=false;unsub();};
+  },[fbProfile]);
+
+  // abre direto o último perfil usado neste aparelho
+  React.useEffect(()=>{const last=lsGet("fc_lastProfile");if(last)loadProfile(last);},[]);
+
+  const save=()=>{
     const profile=ensureProfile();
     if(!profile){notify("⚠️ Defina um nome de perfil para salvar na nuvem.",T.amber,5000);return;}
-    setFbBusy(true);
-    try{
-      await saveFirebase(profile,state);
-      notify(`☁️ Salvo no perfil "${profile}"`);
-    }catch(err){
-      notify("❌ Firebase falhou: "+(err.message||err),T.red,6000);
-    }
-    setFbBusy(false);setDirty(false);
+    clearTimeout(saveTimerRef.current);
+    if(editVerRef.current===savedVerRef.current)editVerRef.current++; // força gravar mesmo sem alterações
+    saveCloud(profile,true);
   };
+  const syncLabel=!fbProfile?(dirty?"não salvo":""):syncSt==="saving"?"salvando…":syncSt==="error"?"sem conexão · tentando de novo":dirty?"salvando…":"✓ salvo";
+  const syncColor=syncSt==="error"?T.red:(dirty||syncSt==="saving")?T.amber:T.green;
   const saveAndDownload=()=>{dlJson(state,jFile);notify("💾 Arquivo .json baixado");};
-  const newFile=()=>{if(dirty&&!window.confirm("Alterações não salvas. Continuar?"))return;setState({...INIT});setJFile("fincontrol-dados.json");setDirty(false);setLoaded(true);notify("📄 Novo arquivo criado");};
+  const newFile=()=>{if(dirty&&!window.confirm("Alterações não salvas. Continuar?"))return;setState({...INIT});setJFile("fincontrol-dados.json");setDirty(false);setLoaded(true);detachCloud();notify("📄 Novo arquivo criado");};
   const genPdf=()=>{const html=buildPdf(state,month,cats,payAccs,bills,billPay);const w=window.open("","_blank","width=900,height=700");w.document.write(html);w.document.close();};
 
   const projs=useMemo(()=>getProj(state.transactions,bills,billPay,month,payAccs),[state.transactions,bills,billPay,month,payAccs]);
@@ -987,7 +1122,7 @@ function App(){
       </div>
       <div style={{marginTop:24,background:T.white,borderRadius:12,padding:16,maxWidth:320,width:"100%",border:`1px solid ${T.border}`,boxShadow:"0 1px 4px rgba(0,0,0,.06)"}}>
         <p style={{fontSize:11,fontWeight:700,color:T.sub,marginBottom:8,textTransform:"uppercase",letterSpacing:.5}}>Como funciona</p>
-        <p style={{fontSize:12,color:T.dim,lineHeight:1.7}}>Clique <strong style={{color:T.text}}>Salvar</strong> para gravar num perfil seu no Firebase (ex: "Pessoal", "Empresa").<br/>Use <strong style={{color:T.text}}>Carregar do Firebase</strong> para ver a lista de perfis salvos e continuar de qualquer dispositivo.<br/>O ícone de download baixa um <strong style={{color:T.text}}>.json</strong> de backup quando quiser.</p>
+        <p style={{fontSize:12,color:T.dim,lineHeight:1.7}}>Depois de escolher um perfil no Firebase, tudo é <strong style={{color:T.text}}>salvo automaticamente</strong> e as alterações feitas em outro aparelho aparecem sozinhas. O app abre direto no último perfil usado.<br/>Use <strong style={{color:T.text}}>Carregar do Firebase</strong> para ver a lista de perfis salvos e continuar de qualquer dispositivo.<br/>O ícone de download baixa um <strong style={{color:T.text}}>.json</strong> de backup quando quiser.</p>
       </div>
       <input ref={fileRef} type="file" accept=".json" onChange={loadFile} style={{display:"none"}}/>
       {cloudModalEl}
@@ -996,7 +1131,7 @@ function App(){
 
   return(
     <div style={{background:T.bg,minHeight:"100vh",color:T.text,width:"100%",display:"flex"}}>
-      {toast&&<div style={{position:"fixed",top:16,left:"50%",transform:"translateX(-50%)",background:toast.c,color:"#fff",padding:"10px 22px",borderRadius:10,fontWeight:600,fontSize:13,zIndex:999,whiteSpace:isMob?"normal":"nowrap",maxWidth:"calc(100vw - 32px)",textAlign:"center",marginTop:"env(safe-area-inset-top)",boxShadow:"0 4px 20px rgba(0,0,0,.15)"}}>{toast.msg}</div>}
+      {toast&&<div style={{position:"fixed",top:isMob?"calc(62px + env(safe-area-inset-top))":16,left:"50%",transform:"translateX(-50%)",background:toast.c,color:"#fff",padding:"10px 22px",borderRadius:10,fontWeight:600,fontSize:13,zIndex:999,whiteSpace:isMob?"normal":"nowrap",maxWidth:"calc(100vw - 32px)",textAlign:"center",marginTop:"env(safe-area-inset-top)",boxShadow:"0 4px 20px rgba(0,0,0,.15)"}}>{toast.msg}</div>}
 
       {/* SIDEBAR (desktop) */}
       {!isMob&&<aside style={{background:T.side,width:216,flexShrink:0,minHeight:"100vh",position:"sticky",top:0,alignSelf:"flex-start",display:"flex",flexDirection:"column",padding:"20px 12px",borderRight:`1px solid ${T.sideBorder}`}}>
@@ -1039,9 +1174,9 @@ function App(){
             <button onClick={openCloudList} style={{background:"none",border:"none",color:T.sideText,fontSize:13,fontWeight:600,padding:0,cursor:"pointer",display:"flex",alignItems:"center",gap:4,maxWidth:"100%"}}>
               <span style={{overflow:"hidden",textOverflow:"ellipsis",whiteSpace:"nowrap"}}>{fbProfile||jFile}</span><span style={{fontSize:9,color:T.sideDim}}>▼</span>
             </button>
-            <div style={{fontSize:11,color:balance>=0?"#3FBF9C":"#D4736A",fontWeight:600}}>Saldo {mShort(month)}: {fmtBRL(balance)}{dirty&&<span style={{color:"#E0B867"}}> · não salvo</span>}</div>
+            <div style={{fontSize:11,color:balance>=0?"#3FBF9C":"#D4736A",fontWeight:600}}>Saldo {mShort(month)}: {fmtBRL(balance)}{syncLabel&&<span style={{color:syncSt==="error"?"#D4736A":(dirty||syncSt==="saving")?"#E0B867":"#8B93A1"}}> · {syncLabel}</span>}</div>
           </div>
-          <button onClick={save} disabled={fbBusy} style={{background:dirty?T.amber:"rgba(255,255,255,.1)",color:"#fff",border:"none",borderRadius:8,padding:"9px 14px",fontWeight:600,fontSize:13,cursor:"pointer"}}>{fbBusy?"⏳":"Salvar"}</button>
+          <button onClick={save} disabled={syncSt==="saving"} style={{background:(dirty&&!fbProfile)?T.amber:"rgba(255,255,255,.1)",color:"#fff",border:"none",borderRadius:8,padding:"9px 14px",fontWeight:600,fontSize:13,cursor:"pointer"}}>{syncSt==="saving"?"⏳":"Salvar"}</button>
           <button onClick={()=>setMoreMod(true)} aria-label="Menu" style={{background:"rgba(255,255,255,.1)",color:"#fff",border:"none",borderRadius:8,width:38,height:36,fontSize:18,cursor:"pointer",lineHeight:1}}>⋯</button>
           <input ref={fileRef} type="file" accept=".json" onChange={loadFile} style={{display:"none"}}/>
         </div>}
@@ -1049,7 +1184,7 @@ function App(){
           <div style={{display:"flex",alignItems:"center",gap:5,background:dirty?T.amberBg:T.muted,borderRadius:6,padding:"4px 10px",border:`1px solid ${dirty?T.amber+'55':T.border}`,flexShrink:0}}>
             <Icon name="folder" size={13} color={dirty?T.amber:T.dim}/>
             <span style={{fontSize:11,color:dirty?T.amber:T.dim,maxWidth:150,overflow:"hidden",textOverflow:"ellipsis",whiteSpace:"nowrap"}}>{jFile}</span>
-            {dirty&&<span style={{fontSize:9,color:T.amber,fontWeight:700}}>· não salvo</span>}
+            {syncLabel&&<span style={{fontSize:9,color:syncColor,fontWeight:700,whiteSpace:"nowrap"}}>· {syncLabel}</span>}
           </div>
 
           <button onClick={renameProfile} title="Clique para renomear o perfil na nuvem" style={{display:"flex",alignItems:"center",gap:5,background:T.indigoBg,borderRadius:6,padding:"4px 10px",border:`1px solid ${T.indigo}22`,flexShrink:0,cursor:"pointer",color:T.indigo,fontSize:11,fontWeight:600}}>
@@ -1061,7 +1196,7 @@ function App(){
             <Btn variant="ghost" onClick={()=>setPayAccMod(true)} title="Contas de pagamento" style={{padding:"6px 9px"}}><Icon name="wallet" size={14}/></Btn>
             <div style={{width:1,height:18,background:T.border,margin:"0 2px"}}/>
             <Btn onClick={genPdf} color={T.purple} style={{padding:"6px 12px",fontSize:12,display:"flex",alignItems:"center",gap:6}}><Icon name="print" size={13}/>PDF</Btn>
-            <Btn onClick={save} color={dirty?T.amber:T.slate} disabled={fbBusy} style={{padding:"6px 14px",fontSize:12}}>{fbBusy?"Salvando...":"Salvar"}</Btn>
+            <Btn onClick={save} color={(dirty&&!fbProfile)?T.amber:T.slate} disabled={syncSt==="saving"} style={{padding:"6px 14px",fontSize:12}}>{syncSt==="saving"?"Salvando...":"Salvar"}</Btn>
             <Btn variant="ghost" onClick={saveAndDownload} title="Baixar backup .json" style={{padding:"6px 9px"}}><Icon name="download" size={14}/></Btn>
             <Btn variant="ghost" onClick={openCloudList} disabled={fbBusy} title="Trocar de perfil na nuvem" style={{padding:"6px 9px"}}><Icon name="cloud" size={14}/></Btn>
             <Btn variant="ghost" onClick={()=>fileRef.current.click()} title="Abrir arquivo .json" style={{padding:"6px 9px"}}><Icon name="folder" size={14}/></Btn>
