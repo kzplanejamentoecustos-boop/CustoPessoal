@@ -72,7 +72,8 @@ button{-webkit-tap-highlight-color:transparent;touch-action:manipulation}
 <script src="https://cdnjs.cloudflare.com/ajax/libs/react-dom/18.2.0/umd/react-dom.production.min.js"></script>
 <script src="https://cdnjs.cloudflare.com/ajax/libs/babel-standalone/7.23.2/babel.min.js"></script>
 <script type="module">
-  // ── Firebase (Firestore) — documento único, sem autenticação ──
+  // ── Firebase (Firestore + login por e-mail) ──
+  import { getAuth, onAuthStateChanged, signInWithEmailAndPassword, createUserWithEmailAndPassword, sendPasswordResetEmail, signOut } from "https://www.gstatic.com/firebasejs/12.19.0/firebase-auth.js";
   import { initializeApp } from "https://www.gstatic.com/firebasejs/12.19.0/firebase-app.js";
   import { getFirestore, collection, doc, getDoc, getDocs, setDoc, onSnapshot, runTransaction } from "https://www.gstatic.com/firebasejs/12.19.0/firebase-firestore.js";
 
@@ -88,6 +89,7 @@ button{-webkit-tap-highlight-color:transparent;touch-action:manipulation}
 
   const app = initializeApp(firebaseConfig);
   const db = getFirestore(app);
+  const auth = getAuth(app);
 
   window.FB = {
     db,
@@ -98,6 +100,7 @@ button{-webkit-tap-highlight-color:transparent;touch-action:manipulation}
     setDoc,
     onSnapshot,
     runTransaction,
+    auth, onAuthStateChanged, signInWithEmailAndPassword, createUserWithEmailAndPassword, sendPasswordResetEmail, signOut,
     ready: true
   };
   window.dispatchEvent(new Event("fb-ready"));
@@ -442,6 +445,16 @@ function mergeData(base,local,remote){
   });
   return out;
 }
+const fbErrMsg=err=>{
+  const c=(err&&err.code)||"";
+  const m={"permission-denied":"Sem permissão. Seu acesso ainda não foi liberado na regra de segurança do Firebase (menu → Meu acesso).",
+    "auth/invalid-credential":"E-mail ou senha incorretos.","auth/wrong-password":"E-mail ou senha incorretos.","auth/user-not-found":"E-mail não cadastrado. Use \"Criar acesso\".",
+    "auth/email-already-in-use":"Este e-mail já tem acesso. Use \"Entrar\".","auth/weak-password":"A senha precisa ter pelo menos 6 caracteres.",
+    "auth/invalid-email":"E-mail inválido.","auth/too-many-requests":"Muitas tentativas. Espere alguns minutos e tente de novo.",
+    "auth/network-request-failed":"Sem conexão com a internet.","auth/operation-not-allowed":"O login por e-mail ainda não foi ativado no Firebase (Authentication → Sign-in method → E-mail/senha).",
+    "auth/unauthorized-domain":"Domínio não autorizado no Firebase (Authentication → Settings → Authorized domains)."};
+  return m[c]||m[c.replace("firestore/","")]||(err&&err.message)||String(err);
+};
 const lsGet=k=>{try{return localStorage.getItem(k);}catch{return null;}};
 const lsSet=(k,v)=>{try{v==null?localStorage.removeItem(k):localStorage.setItem(k,v);}catch{}};
 const DEVICE_ID=lsGet("fc_device")||(()=>{const d=Math.random().toString(36).slice(2,10);lsSet("fc_device",d);return d;})();
@@ -621,6 +634,14 @@ function App(){
   const[jFile,setJFile]=useState("fincontrol-dados.json");
   const[tab,setTabRaw]=useState(0);
   const isMob=useIsMobile();
+  const[authUser,setAuthUser]=useState(undefined); // undefined = verificando
+  const[lgEmail,setLgEmail]=useState(()=>lsGet("fc_email")||"");
+  const[lgPass,setLgPass]=useState("");
+  const[lgMode,setLgMode]=useState("in");
+  const[lgBusy,setLgBusy]=useState(false);
+  const[lgErr,setLgErr]=useState("");
+  const[accessMod,setAccessMod]=useState(false);
+  const[otherUid,setOtherUid]=useState(()=>lsGet("fc_otherUid")||"");
   const[q,setQ]=useState("");                 // busca em lançamentos
   const[fabMod,setFabMod]=useState(false);    // menu do botão +
   const[trMod,setTrMod]=useState(false);      // transferência
@@ -774,7 +795,7 @@ function App(){
   const openCloudList=async()=>{
     setCloudMod(true);setCloudLoading(true);setCloudNameV("");
     try{setCloudList(await listFirebaseProfiles());}
-    catch(err){notify("❌ "+(err.message||err),T.red,6000);}
+    catch(err){notify("❌ "+fbErrMsg(err),T.red,6000);}
     setCloudLoading(false);
   };
   const sanitizeProfileName=n=>(n||"").trim().replace(/[\/\\]/g,"-").replace(/\s+/g," ").slice(0,150);
@@ -792,7 +813,7 @@ function App(){
       const d=await loadFirebaseByName(name);
       applyLoadedData(d);setFbProfile(name);setCloudMod(false);lsSet("fc_lastProfile",name);
       notify(`☁️ Perfil "${name}" carregado`);
-    }catch(err){notify("❌ "+(err.message||err),T.red,6000);}
+    }catch(err){notify("❌ "+fbErrMsg(err),T.red,6000);}
     setFbBusy(false);
   };
   const ensureProfile=()=>{
@@ -839,7 +860,7 @@ function App(){
     }catch(err){
       console.warn("[Firebase] erro ao salvar:",err);
       setSyncSt("error");
-      if(manual)notify("❌ Firebase falhou: "+(err.message||err),T.red,6000);
+      if(manual)notify("❌ Firebase falhou: "+fbErrMsg(err),T.red,6000);
       savingRef.current=false;scheduleSave(8000);return;
     }
     savingRef.current=false;
@@ -890,7 +911,69 @@ function App(){
   },[fbProfile]);
 
   // abre direto o último perfil usado neste aparelho
-  React.useEffect(()=>{const last=lsGet("fc_lastProfile");if(last)loadProfile(last);},[]);
+  React.useEffect(()=>{
+    let un=()=>{};
+    fbWait().then(()=>{
+      if(!window.FB||!window.FB.onAuthStateChanged){setAuthUser(null);setLgErr("Não consegui carregar o Firebase. Verifique a internet e recarregue a página.");return;}
+      un=window.FB.onAuthStateChanged(window.FB.auth,u=>setAuthUser(u||null));
+    });
+    return()=>un();
+  },[]);
+  React.useEffect(()=>{if(authUser&&!loaded){const last=lsGet("fc_lastProfile");if(last)loadProfile(last);}},[authUser]);
+  const doLogin=async()=>{
+    const em=lgEmail.trim();if(!em||!lgPass){setLgErr("Preencha e-mail e senha.");return;}
+    setLgBusy(true);setLgErr("");
+    try{
+      if(lgMode==="up")await window.FB.createUserWithEmailAndPassword(window.FB.auth,em,lgPass);
+      else await window.FB.signInWithEmailAndPassword(window.FB.auth,em,lgPass);
+      lsSet("fc_email",em);setLgPass("");setLgMode("in");
+    }catch(err){setLgErr(fbErrMsg(err));}
+    setLgBusy(false);
+  };
+  const doReset=async()=>{
+    const em=lgEmail.trim();if(!em){setLgErr("Digite seu e-mail acima e toque de novo em \"Esqueci a senha\".");return;}
+    try{await window.FB.sendPasswordResetEmail(window.FB.auth,em);setLgErr("");notify("📧 Enviamos um e-mail para criar uma nova senha.",T.blue,5000);}
+    catch(err){setLgErr(fbErrMsg(err));}
+  };
+  const doLogout=async()=>{
+    if(!window.confirm("Sair deste aparelho?"))return;
+    clearTimeout(saveTimerRef.current);
+    const p=fbProfileRef.current;if(p&&editVerRef.current!==savedVerRef.current){try{await saveCloud(p);}catch{}}
+    try{await window.FB.signOut(window.FB.auth);}catch{}
+    setAccessMod(false);setMoreMod(false);setLgMode("in");setLgErr("");setFbProfile("");baseRef.current=null;revRef.current=0;setState({...INIT});setDirty(false);setLoaded(false);
+  };
+  const rulesText=uids=>`rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    match /{document=**} {
+      allow read, write: if request.auth != null
+        && request.auth.uid in [${uids.filter(Boolean).map(u=>`'${u}'`).join(", ")}];
+    }
+  }
+}`;
+  const copyText=async(txt,msg)=>{
+    try{await navigator.clipboard.writeText(txt);notify(msg||"📋 Copiado");}
+    catch{const ta=document.createElement("textarea");ta.value=txt;document.body.appendChild(ta);ta.select();try{document.execCommand("copy");notify(msg||"📋 Copiado");}catch{notify("Não consegui copiar — selecione e copie manualmente.",T.amber);}document.body.removeChild(ta);}
+  };
+  const accessModalEl=accessMod&&authUser&&<Modal title="Meu acesso" onClose={()=>setAccessMod(false)} z={320}>
+    <div style={{display:"flex",flexDirection:"column",gap:14}}>
+      <div style={{background:T.muted,borderRadius:10,padding:12,border:`1px solid ${T.border}`}}>
+        <div style={{fontSize:11,color:T.dim}}>Conectado como</div>
+        <div style={{fontSize:14,fontWeight:700,wordBreak:"break-all"}}>{authUser.email}</div>
+        <div style={{fontSize:11,color:T.dim,marginTop:8}}>Seu ID de acesso</div>
+        <div style={{display:"flex",gap:8,alignItems:"center"}}><code style={{flex:1,fontSize:12,background:T.white,border:`1px solid ${T.border}`,borderRadius:6,padding:"6px 8px",wordBreak:"break-all"}}>{authUser.uid}</code>
+          <Btn variant="ghost" onClick={()=>copyText(authUser.uid,"📋 ID copiado")} style={{padding:"7px 10px",fontSize:12}}>Copiar</Btn></div>
+      </div>
+      <div>
+        <Label>Regra de segurança do Firebase</Label>
+        <p style={{fontSize:12,color:T.sub,lineHeight:1.5,marginBottom:8}}>Libera os dados só para vocês dois. Cole aqui o ID de acesso da outra pessoa (ela vê o dela neste mesmo menu), depois copie a regra e cole no Firebase em <b>Firestore Database → Regras</b> → <b>Publicar</b>.</p>
+        <Inp value={otherUid} onChange={e=>{const v=e.target.value.trim();setOtherUid(v);lsSet("fc_otherUid",v);}} placeholder="ID de acesso da outra pessoa"/>
+        <textarea readOnly value={rulesText([authUser.uid,otherUid])} rows={9} style={{...inp,marginTop:8,fontFamily:"ui-monospace,Menlo,monospace",fontSize:11,resize:"vertical"}}/>
+        <Btn onClick={()=>copyText(rulesText([authUser.uid,otherUid]),"📋 Regra copiada")} style={{width:"100%",marginTop:8,padding:10}}>Copiar regra</Btn>
+      </div>
+      <Btn variant="danger" onClick={doLogout} style={{padding:10}}>Sair deste aparelho</Btn>
+    </div>
+  </Modal>;
 
   const save=()=>{
     const profile=ensureProfile();
@@ -910,7 +993,7 @@ function App(){
       setState({...INIT});setLoaded(true);baseRef.current=null;revRef.current=0;
       setFbProfile(name);lsSet("fc_lastProfile",name);editVerRef.current++;setDirty(true);
       notify(`☁️ Perfil "${name}" criado`);
-    }catch(err){notify("❌ "+(err.message||err),T.red,6000);}
+    }catch(err){notify("❌ "+fbErrMsg(err),T.red,6000);}
     setFbBusy(false);
   };
   const syncLabel=!fbProfile?(dirty?"não salvo":""):syncSt==="saving"?"salvando…":syncSt==="error"?"sem conexão · tentando de novo":dirty?"salvando…":"✓ salvo";
@@ -1313,6 +1396,27 @@ function App(){
   );
   const isFut=month>mNow();
 
+  if(authUser===undefined)return(
+    <div style={{background:T.bg,minHeight:"100vh",display:"flex",alignItems:"center",justifyContent:"center",color:T.dim,fontSize:14}}>Carregando…</div>
+  );
+  if(!authUser)return(
+    <div style={{background:T.bg,minHeight:"100vh",display:"flex",flexDirection:"column",alignItems:"center",justifyContent:"center",padding:24}}>
+      {toast&&<div style={{position:"fixed",top:20,left:"50%",transform:"translateX(-50%)",background:toast.c,color:"#fff",padding:"10px 20px",borderRadius:10,fontWeight:600,fontSize:13,zIndex:999,maxWidth:"calc(100vw - 32px)",textAlign:"center"}}>{toast.msg}</div>}
+      <div style={{marginBottom:12,fontSize:40}}>💰</div>
+      <div style={{fontSize:24,fontWeight:800,color:T.indigo,marginBottom:6,letterSpacing:"-1px"}}>FinControl Pro</div>
+      <div style={{fontSize:13,color:T.sub,marginBottom:28}}>{lgMode==="up"?"Criar seu acesso":"Entre para ver suas finanças"}</div>
+      <form onSubmit={e=>{e.preventDefault();doLogin();}} style={{display:"flex",flexDirection:"column",gap:12,width:"100%",maxWidth:320}}>
+        <div><Label>E-mail</Label><Inp type="email" autoComplete="email" value={lgEmail} onChange={e=>setLgEmail(e.target.value)} placeholder="seu@email.com"/></div>
+        <div><Label>Senha</Label><Inp type="password" autoComplete={lgMode==="up"?"new-password":"current-password"} value={lgPass} onChange={e=>setLgPass(e.target.value)} placeholder={lgMode==="up"?"Mínimo 6 caracteres":"Sua senha"}/></div>
+        {lgErr&&<div style={{background:T.redBg,color:T.red,borderRadius:8,padding:"9px 12px",fontSize:12,fontWeight:600,lineHeight:1.5}}>{lgErr}</div>}
+        <Btn type="submit" disabled={lgBusy} style={{padding:14,fontSize:14,borderRadius:12}}>{lgBusy?"Aguarde…":lgMode==="up"?"Criar acesso":"Entrar"}</Btn>
+        <div style={{display:"flex",justifyContent:"space-between",fontSize:13}}>
+          <button type="button" onClick={()=>{setLgMode(lgMode==="up"?"in":"up");setLgErr("");}} style={{border:"none",background:"none",color:T.blue,fontWeight:600,cursor:"pointer",padding:4}}>{lgMode==="up"?"Já tenho acesso":"Criar acesso"}</button>
+          {lgMode==="in"&&<button type="button" onClick={doReset} style={{border:"none",background:"none",color:T.sub,cursor:"pointer",padding:4}}>Esqueci a senha</button>}
+        </div>
+      </form>
+    </div>
+  );
   if(!loaded)return(
     <div style={{background:T.bg,minHeight:"100vh",display:"flex",flexDirection:"column",alignItems:"center",justifyContent:"center",padding:24}}>
       {toast&&<div style={{position:"fixed",top:20,left:"50%",transform:"translateX(-50%)",background:toast.c,color:"#fff",padding:"10px 20px",borderRadius:10,fontWeight:600,fontSize:13,zIndex:999,boxShadow:"0 4px 16px rgba(0,0,0,.15)"}}>{toast.msg}</div>}
@@ -1328,7 +1432,9 @@ function App(){
         <p style={{fontSize:12,color:T.dim,lineHeight:1.7}}>Depois de escolher um perfil no Firebase, tudo é <strong style={{color:T.text}}>salvo automaticamente</strong> e as alterações feitas em outro aparelho aparecem sozinhas. O app abre direto no último perfil usado.<br/>Use <strong style={{color:T.text}}>Carregar do Firebase</strong> para ver a lista de perfis salvos e continuar de qualquer dispositivo.</p>
       </div>
       <input ref={fileRef} type="file" accept=".json" onChange={loadFile} style={{display:"none"}}/>
+      <button onClick={()=>setAccessMod(true)} style={{marginTop:18,border:"none",background:"none",color:T.sub,fontSize:12,cursor:"pointer"}}>👤 {authUser.email} · Meu acesso</button>
       {cloudModalEl}
+      {accessModalEl}
     </div>
   );
 
@@ -1395,6 +1501,7 @@ function App(){
             <div style={{width:1,height:18,background:T.border,margin:"0 2px"}}/>
             <Btn onClick={genPdf} color={T.purple} style={{padding:"6px 12px",fontSize:12,display:"flex",alignItems:"center",gap:6}}><Icon name="print" size={13}/>PDF</Btn>
             <Btn onClick={save} color={(dirty&&!fbProfile)?T.amber:T.slate} disabled={syncSt==="saving"} style={{padding:"6px 14px",fontSize:12}}>{syncSt==="saving"?"Salvando...":"Salvar"}</Btn>
+            <Btn variant="ghost" onClick={()=>setAccessMod(true)} title={"Meu acesso · "+authUser.email} style={{padding:"6px 9px"}}>👤</Btn>
             <Btn variant="ghost" onClick={openCloudList} disabled={fbBusy} title="Trocar de perfil na nuvem" style={{padding:"6px 9px"}}><Icon name="cloud" size={14}/></Btn>
             <input ref={fileRef} type="file" accept=".json" onChange={loadFile} style={{display:"none"}}/>
           </div>
@@ -1952,6 +2059,9 @@ function App(){
               </button>
             ))}
           </div>
+          <button onClick={()=>{setMoreMod(false);setAccessMod(true);}} style={{display:"flex",alignItems:"center",gap:12,padding:"12px",borderRadius:10,border:`1px solid ${T.border}`,background:T.white,color:T.text,fontSize:14,cursor:"pointer",textAlign:"left",width:"100%",marginTop:6}}>
+            <span style={{fontSize:16}}>👤</span><span style={{flex:1,minWidth:0}}>Meu acesso<span style={{display:"block",fontSize:11,color:T.dim,overflow:"hidden",textOverflow:"ellipsis",whiteSpace:"nowrap"}}>{authUser.email}</span></span>
+          </button>
           <div style={{marginTop:16}}>
             <Label>Seu nome</Label>
             <Inp defaultValue={state.userName} onBlur={e=>{const v=e.target.value.trim();if(v&&v!==state.userName)upd({userName:v});}}/>
@@ -1959,6 +2069,7 @@ function App(){
         </Modal>}
       </div>
       {cloudModalEl}
+      {accessModalEl}
 
       {importMod&&<Modal title="📋 Importar compras parceladas da fatura" onClose={()=>{setImportMod(false);setImportText("");setImportItems([]);}} wide>
         {importItems.length===0?(
