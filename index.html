@@ -706,7 +706,8 @@ function App(){
   const[catF,setCatF]=useState("all");
   const[payF,setPayF]=useState("all");
   const[showProj,setShowProj]=useState(true);
-  const[sortMode,setSortMode]=useState("date");
+  const[sortMode,setSortMode]=useState("split"); // "split" (entradas | saídas), "date" ou "paycat"
+  const[showFilt,setShowFilt]=useState(false);
   const[showCalc,setShowCalc]=useState(false);
   const[calcExpr,setCalcExpr]=useState("");
   const[calcResult,setCalcResult]=useState("");
@@ -1179,17 +1180,21 @@ service cloud.firestore {
     upd({transactions:state.transactions.map(x=>x.id===t.id?{...x,paid:!isPaid(t)}:x)});
   };
   const goalOptList=()=>goalOpts.length===0?null:<div style={{marginBottom:14}}>
-    <div style={{padding:"4px 4px 6px",fontSize:12,fontWeight:700,color:T.sub}}>🎯 Metas do mês · opcional <span style={{fontWeight:500,color:T.dim}}>{month<mNow()?"— já guardou e não marcou? Marque aqui e os próximos meses são recalculados":"— só vira gasto quando você marcar"}</span></div>
+    <div style={{padding:"4px 4px 6px",fontSize:12,fontWeight:700,color:T.sub}}>🎯 Metas do mês · opcional <span style={{fontWeight:500}}>{month<mNow()?"— já guardou e não marcou? Marque aqui e os próximos meses são recalculados":"— só vira gasto quando você marcar"}</span></div>
     <div style={{background:T.white,borderRadius:12,border:`1px dashed ${T.faint}`,overflow:"hidden"}}>
       {goalOpts.map(o=><div key={o.g.id} style={{display:"flex",alignItems:"center",gap:11,padding:"11px 14px",borderBottom:`1px solid ${T.muted}`}}>
         <div style={{width:38,height:38,borderRadius:"50%",background:(GOAL_C[o.g.type]||T.indigo)+"22",display:"flex",alignItems:"center",justifyContent:"center",fontSize:17,flexShrink:0}}>{GOAL_META[o.g.type]||"🎯"}</div>
         <div style={{flex:1,minWidth:0}}>
           <div style={{fontSize:14,fontWeight:600,color:T.sub,overflow:"hidden",textOverflow:"ellipsis",whiteSpace:"nowrap"}}>{o.g.name}</div>
-          <div style={{fontSize:11.5,color:T.dim,marginTop:2}}>{[payById(o.payAccId)?.name||"Sem conta",o.past?"não marcado neste mês":"até "+o.date.slice(8,10)+"/"+o.date.slice(5,7)].join(" · ")}</div>
+          <div style={{fontSize:12,color:T.sub,marginTop:2}}>{[payById(o.payAccId)?.name||"Sem conta",o.past?"não marcado neste mês":"até "+o.date.slice(8,10)+"/"+o.date.slice(5,7)].join(" · ")}</div>
         </div>
-        <div style={{fontSize:14.5,fontWeight:700,color:T.dim,whiteSpace:"nowrap"}}>{fmtBRL(o.amount)}</div>
+        <div style={{fontSize:14.5,fontWeight:700,color:T.sub,whiteSpace:"nowrap"}}>{fmtBRL(o.amount)}</div>
         <button onClick={()=>markGoal(o)} aria-label={"Marcar como guardado: "+o.g.name} title="Marcar como guardado: vira gasto e soma na meta" style={{width:28,height:28,borderRadius:"50%",border:`2px solid ${T.faint}`,background:"transparent",cursor:"pointer",flexShrink:0,padding:0}}/>
       </div>)}
+      {!filtOn&&(()=>{const tot=goalOpts.reduce((a,o)=>a+o.amount,0),left=filteredInc-filteredExp-tot;return<div style={{display:"flex",justifyContent:"space-between",gap:10,flexWrap:"wrap",padding:"10px 14px",background:T.bg,fontSize:12.5,color:T.sub}}>
+        <span>Total das metas: <b>{fmtBRL(tot)}</b></span>
+        <span>{left>=0?"Se guardar tudo, sobram ":"Se guardar tudo, faltam "}<b style={{color:left>=0?T.text:T.red}}>{fmtBRL(Math.abs(left))}</b></span>
+      </div>;})()}
     </div>
   </div>;
   const openTransfer=t=>{
@@ -1242,15 +1247,17 @@ service cloud.firestore {
   const newCardExpense=()=>{const c=cards[0];setTxF({...mkTx("expense"),payAccId:c?.id||"",paid:false});setTxMod("new");setFabMod(false);};
 
   // linha de lançamento (lista agrupada por dia)
-  const txRow=t=>{
+  // inCol: linha dentro das colunas Entradas/Saídas (mostra a data, pois ali não há cabeçalho de dia)
+  const dM=d=>d.slice(8,10)+"/"+d.slice(5,7);
+  const txRow=(t,inCol=false)=>{
     const isT=t.type==="transfer",cat=catById(t.catId),acc=payById(t.payAccId),isP=!!t.isProj,card=isCard(acc),pd=isPaid(t);
     const color=isT?T.blue:t.type==="income"?T.green:T.red;
-    const sub=isT?`${payById(t.fromId)?.name||"?"} → ${payById(t.toId)?.name||"?"}`:[cat?.name,acc?.name].filter(Boolean).join(" · ");
+    const sub=isT?(inCol?dM(t.date)+" · ":"")+`${payById(t.fromId)?.name||"?"} → ${payById(t.toId)?.name||"?"}`:[inCol&&dM(t.date),(!inCol||t.type==="income")&&cat?.name,acc?.name].filter(Boolean).join(" · ");
     return<div key={String(t.id)} className="fc-row2" onClick={()=>isT?openTransfer(t):openEditTx(t)} style={{display:"flex",alignItems:"center",gap:11,padding:"11px 14px",borderBottom:`1px solid ${T.muted}`,cursor:"pointer",background:isP?"#FAFBFD":T.white}}>
       <div style={{width:38,height:38,borderRadius:"50%",background:isT?T.blueBg:(cat?.color||"#94a3b8")+"22",display:"flex",alignItems:"center",justifyContent:"center",fontSize:isT?18:17,color:T.blue,flexShrink:0}}>{isT?"⇄":cat?.icon||"📦"}</div>
       <div style={{flex:1,minWidth:0}}>
         <div style={{fontSize:14,fontWeight:600,color:isP?T.sub:T.text,overflow:"hidden",textOverflow:"ellipsis",whiteSpace:"nowrap"}}>{t.desc||"Transferência"}</div>
-        <div style={{fontSize:11.5,color:T.dim,marginTop:2,display:"flex",gap:5,alignItems:"center",flexWrap:"wrap"}}>
+        <div style={{fontSize:12,color:T.sub,marginTop:2,display:"flex",gap:5,alignItems:"center",flexWrap:"wrap"}}>
           <span style={{overflow:"hidden",textOverflow:"ellipsis",whiteSpace:"nowrap",maxWidth:"100%"}}>{sub||"Sem conta"}</span>
           {t.installments>1&&<Chip color={T.blue} style={{fontSize:10}}>{t.installmentOf}/{t.installments}</Chip>}
           {t.recurring&&<Chip color={T.green} style={{fontSize:10}}>fixa</Chip>}
@@ -1261,21 +1268,61 @@ service cloud.firestore {
       </div>
       <div style={{textAlign:"right",flexShrink:0}}>
         <div style={{fontSize:14.5,fontWeight:700,color,whiteSpace:"nowrap"}}>{t.type==="expense"?"−":isT?"":"+"}{fmtBRL(t.type==="expense"?effAmount(t):t.amount)}</div>
-        {!isT&&!card&&!isP&&!pd&&<div style={{fontSize:10,color:T.amber,fontWeight:700}}>{t.type==="income"?"a receber":"a pagar"}</div>}
-        {card&&<div style={{fontSize:10,color:T.dim}}>fatura</div>}
+        {!isT&&!card&&!isP&&!pd&&<div style={{display:"inline-block",fontSize:11,color:"#7A5A17",background:T.amberBg,borderRadius:5,padding:"1px 7px",marginTop:2,fontWeight:700}}>{t.type==="income"?"a receber":"a pagar"}</div>}
+        {card&&<div style={{fontSize:11,color:T.sub}}>fatura</div>}
       </div>
       {card||isP?<span style={{width:28,flexShrink:0}}/>:
         <button onClick={e=>{e.stopPropagation();togPaid(t);}} title={pd?"Pago — toque para marcar como pendente":"Pendente — toque para marcar como pago"} aria-label={pd?"Pago":"Pendente"}
-          style={{width:28,height:28,borderRadius:"50%",border:`2px solid ${pd?color:T.faint}`,background:pd?color:"transparent",color:"#fff",fontSize:14,fontWeight:700,cursor:"pointer",flexShrink:0,display:"flex",alignItems:"center",justifyContent:"center",padding:0}}>{pd?"✓":""}</button>}
+          style={{width:28,height:28,borderRadius:"50%",border:`2px solid ${pd?T.indigoBg:T.amber}`,background:pd?T.indigoBg:"transparent",color:T.slate,fontSize:14,fontWeight:700,cursor:"pointer",flexShrink:0,display:"flex",alignItems:"center",justifyContent:"center",padding:0}}>{pd?"✓":""}</button>}
     </div>;
+  };
+  // ── Visão separada: Entradas | Saídas (por categoria) e transferências à parte ──
+  const txVal=t=>t.type==="expense"?effAmount(t):t.amount;
+  const sumTx=l=>l.reduce((a,t)=>a+txVal(t),0);
+  const Arrow=({up})=><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.4" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true" style={{flexShrink:0}}>{up?<path d="M7 17L17 7M9 7h8v8"/>:<path d="M17 7L7 17M15 17H7V9"/>}</svg>;
+  const txSplit=list=>{
+    const inc=list.filter(t=>t.type==="income"),exp=list.filter(t=>t.type==="expense"),trs=list.filter(t=>t.type==="transfer");
+    const pend=l=>sumTx(l.filter(t=>!isCard(payById(t.payAccId))&&(t.isProj||!isPaid(t))));
+    const by={};exp.forEach(t=>{const c=catById(t.catId),k=c?c.id:"";(by[k]=by[k]||{cat:c,items:[]}).items.push(t);});
+    const groups=Object.values(by).map(g=>({...g,total:sumTx(g.items)})).sort((a,b)=>b.total-a.total);
+    const col=(title,l,color,bg,up,pendLbl,body)=><section aria-label={title} style={{background:T.white,borderRadius:12,border:`1px solid ${T.border}`,overflow:"hidden",minWidth:0}}>
+      <div style={{display:"flex",alignItems:"center",gap:8,padding:"12px 14px",background:bg,color}}>
+        <Arrow up={up}/>
+        <h2 style={{fontSize:15,fontWeight:700,flex:1}}>{title} <span style={{fontWeight:500}}>· {l.length}</span></h2>
+        <div style={{textAlign:"right"}}>
+          <div style={{fontSize:16,fontWeight:700,whiteSpace:"nowrap"}}>{fmtBRL(sumTx(l))}</div>
+          {pend(l)>0.004&&<div style={{fontSize:12,fontWeight:500,whiteSpace:"nowrap"}}>{fmtBRL(pend(l))} {pendLbl}</div>}
+        </div>
+      </div>
+      {l.length===0?<p style={{padding:"28px 14px",textAlign:"center",fontSize:13,color:T.sub}}>Nenhuma {up?"saída":"entrada"} {filtOn?"com esses filtros":"em "+mFull(month)}.</p>:body}
+    </section>;
+    return<>
+      <div style={{display:"grid",gridTemplateColumns:"repeat(auto-fit,minmax(min(100%,360px),1fr))",gap:14,alignItems:"start",marginBottom:14}}>
+        {col("Entradas",inc,T.green,T.greenBg,false,"a receber",inc.map(t=>txRow(t,true)))}
+        {col("Saídas",exp,"#A23B34",T.redBg,true,"a pagar",groups.map(g=><div key={g.cat?.id||"sem"}>
+          <div style={{display:"flex",justifyContent:"space-between",gap:10,padding:"7px 14px",background:T.bg,borderBottom:`1px solid ${T.muted}`,fontSize:12,fontWeight:600,color:T.sub}}>
+            <span>{g.cat?.name||"Sem categoria"}</span><span style={{whiteSpace:"nowrap"}}>{fmtBRL(g.total)}</span>
+          </div>
+          {g.items.map(t=>txRow(t,true))}
+        </div>))}
+      </div>
+      {trs.length>0&&<section aria-label="Transferências" style={{background:T.white,borderRadius:12,border:`1px solid ${T.border}`,overflow:"hidden",marginBottom:14}}>
+        <div style={{display:"flex",alignItems:"center",gap:"2px 8px",flexWrap:"wrap",padding:"10px 14px",background:T.blueBg,color:T.blue}}>
+          <h2 style={{fontSize:14,fontWeight:700,flex:"1 0 auto",whiteSpace:"nowrap"}}>⇄ Transferências <span style={{fontWeight:500}}>· {trs.length}</span></h2>
+          <span style={{fontSize:12}}>não contam como entrada nem saída</span>
+        </div>
+        {trs.map(t=>txRow(t,true))}
+      </section>}
+    </>;
   };
   const txList=list=>{
     if(list.length===0)return<div style={{textAlign:"center",padding:48,color:T.dim,background:T.white,borderRadius:12,border:`1px solid ${T.border}`}}>Nenhum lançamento{q?` para "${q}"`:""} em {mFull(month)}.</div>;
-    if(sortMode!=="date")return<div style={{background:T.white,borderRadius:12,border:`1px solid ${T.border}`,overflow:"hidden"}}>{list.map(txRow)}</div>;
+    if(sortMode==="split")return txSplit(list);
+    if(sortMode!=="date")return<div style={{background:T.white,borderRadius:12,border:`1px solid ${T.border}`,overflow:"hidden"}}>{list.map(t=>txRow(t))}</div>;
     const g=[];list.forEach(t=>{const d=t.date;if(!g.length||g[g.length-1][0]!==d)g.push([d,[]]);g[g.length-1][1].push(t);});
     return g.map(([d,items])=><div key={d} style={{marginBottom:12}}>
       <div style={{padding:"4px 4px 6px",fontSize:12,fontWeight:700,color:T.sub}}>{dayLbl(d)}</div>
-      <div style={{background:T.white,borderRadius:12,border:`1px solid ${T.border}`,overflow:"hidden"}}>{items.map(txRow)}</div>
+      <div style={{background:T.white,borderRadius:12,border:`1px solid ${T.border}`,overflow:"hidden"}}>{items.map(t=>txRow(t))}</div>
     </div>);
   };
 
@@ -1390,6 +1437,7 @@ service cloud.firestore {
   };
 
   const filteredExp=filteredTx.filter(t=>t.type==="expense").reduce((a,t)=>a+effAmount(t),0);
+  const filtOn=catF!=="all"||payF!=="all"||!!q.trim();
   const filteredInc=filteredTx.filter(t=>t.type==="income").reduce((a,t)=>a+t.amount,0);
 
   const expenses=realTx.filter(t=>t.type==="expense").reduce((a,t)=>a+effAmount(t),0);
@@ -1870,47 +1918,56 @@ service cloud.firestore {
               <Inp value={q} onChange={e=>setQ(e.target.value)} placeholder="Buscar por descrição, categoria, conta ou valor" style={{paddingLeft:36,borderRadius:22}}/>
               {q&&<button onClick={()=>setQ("")} aria-label="Limpar busca" style={{position:"absolute",right:8,top:"50%",transform:"translateY(-50%)",border:"none",background:T.muted,borderRadius:"50%",width:26,height:26,cursor:"pointer",color:T.sub}}>×</button>}
             </div>
-            <div className="fc-filters" style={{display:"flex",gap:10,marginBottom:14,alignItems:"center",flexWrap:"wrap"}}>
-              <h1 style={{fontSize:20,fontWeight:800,flex:1,letterSpacing:"-.5px"}}>Lançamentos</h1>
+            <div style={{display:"flex",gap:10,marginBottom:14,alignItems:"center",flexWrap:"wrap"}}>
+              {!isMob&&<h1 style={{fontSize:20,fontWeight:800,flex:1,letterSpacing:"-.5px"}}>Lançamentos</h1>}
               {!isMob&&<MonthNav month={month} setMonth={setMonth}/>}
-              <Sel value={catF} onChange={e=>setCatF(e.target.value)} style={{width:"auto",padding:"6px 10px",fontSize:12}}>
+              <div role="group" aria-label="Modo de exibição" style={{display:"flex",background:T.indigoBg,borderRadius:9,padding:3,flex:isMob?1:"none"}}>
+                {[["split","Separado"],["date","Por data"],["paycat","Por conta"]].map(([v,l])=><button key={v} aria-pressed={sortMode===v} onClick={()=>setSortMode(v)} style={{flex:1,padding:isMob?"8px 6px":"6px 12px",borderRadius:7,border:"none",background:sortMode===v?T.white:"transparent",color:sortMode===v?T.indigo:T.sub,boxShadow:sortMode===v?"0 1px 2px rgba(0,0,0,.12)":"none",cursor:"pointer",fontSize:12,fontWeight:600,whiteSpace:"nowrap"}}>{l}</button>)}
+              </div>
+              {(()=>{const n=(catF!=="all")+(payF!=="all")+(!showProj);return<Btn variant="ghost" aria-expanded={showFilt} onClick={()=>setShowFilt(v=>!v)} style={{padding:"8px 14px",fontSize:12,background:showFilt||n?T.indigoBg:T.white,color:showFilt||n?T.indigo:T.sub}}>Filtros{n?` (${n})`:""}</Btn>;})()}
+              {!isMob&&<Btn onClick={()=>setFabMod(true)} style={{padding:"8px 16px",fontSize:13}}>+ Novo lançamento</Btn>}
+            </div>
+            {showFilt&&<div style={{display:"flex",gap:12,marginBottom:14,padding:"12px 14px",alignItems:"center",flexWrap:"wrap",background:T.white,border:`1px solid ${T.border}`,borderRadius:12}}>
+              <Sel aria-label="Categoria" value={catF} onChange={e=>setCatF(e.target.value)} style={{width:"auto",flex:isMob?"1 1 100%":"none",padding:"8px 10px"}}>
                 <option value="all">Categoria: todas</option>
                 <optgroup label="── Gastos">{expCats.map(c=><option key={c.id} value={c.id}>{c.icon} {c.name}</option>)}</optgroup>
                 <optgroup label="── Receitas">{incCats.map(c=><option key={c.id} value={c.id}>{c.icon} {c.name}</option>)}</optgroup>
               </Sel>
-              <Sel value={payF} onChange={e=>setPayF(e.target.value)} style={{width:"auto",padding:"6px 10px",fontSize:12}}>
+              <Sel aria-label="Conta" value={payF} onChange={e=>setPayF(e.target.value)} style={{width:"auto",flex:isMob?"1 1 100%":"none",padding:"8px 10px"}}>
                 <option value="all">Conta: todas</option>
                 {payAccs.map(p=><option key={p.id} value={p.id}>{p.icon} {p.name}</option>)}
               </Sel>
-              <button onClick={()=>setSortMode(s=>s==="date"?"paycat":"date")} title="Alternar ordenação" style={{padding:"6px 11px",borderRadius:7,border:`1px solid ${sortMode==='paycat'?T.indigo:T.border}`,background:sortMode==="paycat"?T.indigoBg:T.white,color:sortMode==="paycat"?T.indigo:T.sub,cursor:"pointer",fontSize:12,fontWeight:600,whiteSpace:"nowrap"}}>
-                {sortMode==="paycat"?"💳 Conta+Categoria":"📅 Por data"}
-              </button>
-              <label style={{display:"flex",alignItems:"center",gap:6,fontSize:12,color:T.sub,cursor:"pointer",userSelect:"none"}}>
+              <label style={{display:"flex",alignItems:"center",gap:6,fontSize:13,color:T.sub,cursor:"pointer",userSelect:"none"}}>
                 <input type="checkbox" checked={showProj} onChange={e=>setShowProj(e.target.checked)} style={{accentColor:T.indigo}}/>
-                🔮 Projeções
+                🔮 Mostrar projeções
               </label>
-              <Btn onClick={()=>openNewTx("expense")} color={T.red} style={{padding:"7px 14px",fontSize:12}}>+ Gasto</Btn>
-              <Btn onClick={()=>openNewTx("income")} color={T.green} style={{padding:"7px 14px",fontSize:12}}>+ Receita</Btn>
-              <Btn onClick={()=>openTransfer(null)} color={T.blue} style={{padding:"7px 14px",fontSize:12}}>⇄ Transferência</Btn>
-            </div>
+              {(catF!=="all"||payF!=="all"||!showProj)&&<button onClick={()=>{setCatF("all");setPayF("all");setShowProj(true);}} style={{border:"none",background:"none",color:T.blue,fontSize:13,fontWeight:600,cursor:"pointer",padding:4}}>Limpar filtros</button>}
+            </div>}
 
-            {/* Totais da seleção atual */}
-            <div className="fc-stat3" style={{display:"grid",gridTemplateColumns:"repeat(3,1fr)",gap:8,marginBottom:14}}>
-              {[
-                {l:"Gastos"+(catF!=="all"||payF!=="all"?" (filtrado)":""),v:fmtBRL(filteredExp),c:T.red},
-                {l:"Receitas"+(catF!=="all"||payF!=="all"?" (filtrado)":""),v:fmtBRL(filteredInc),c:T.green},
-                {l:"Saldo",v:fmtBRL(filteredInc-filteredExp),c:filteredInc-filteredExp>=0?T.indigo:T.red},
-              ].map(s=><div key={s.l} style={{background:T.white,borderRadius:9,padding:"10px 14px",border:`1px solid ${T.border}`,boxShadow:"0 1px 3px rgba(0,0,0,.04)"}}>
-                <div style={{fontSize:10,color:T.dim,textTransform:"uppercase",letterSpacing:.4,fontWeight:600,marginBottom:3}}>{s.l}</div>
-                <div style={{fontSize:16,fontWeight:800,color:s.c}}>{s.v}</div>
-                <div style={{fontSize:10,color:T.dim,marginTop:2}}>{filteredTx.filter(t=>t.type===(s.l.startsWith("G")?"expense":"income")).length} lançamentos</div>
-              </div>)}
-            </div>
+            {/* Resumo da seleção atual */}
+            {(()=>{const sobra=filteredInc-filteredExp,pct=filteredInc>0?Math.round(filteredExp/filteredInc*100):0,cnt=ty=>filteredTx.filter(t=>t.type===ty).length;
+              return<div style={{background:T.white,borderRadius:12,padding:isMob?14:"16px 18px",border:`1px solid ${T.border}`,boxShadow:"0 1px 3px rgba(0,0,0,.04)",marginBottom:14}}>
+                <div style={{display:"grid",gridTemplateColumns:isMob?"1fr 1fr":"1.4fr 1fr 1fr",gap:isMob?12:20,alignItems:"end"}}>
+                  <div style={{gridColumn:isMob?"1 / -1":"auto"}}>
+                    <div style={{fontSize:13,color:T.sub,fontWeight:500}}>{filtOn?"Saldo (filtrado)":sobra>=0?"Sobra do mês":"Falta no mês"}</div>
+                    <div style={{fontSize:isMob?26:30,lineHeight:1.2,fontWeight:700,fontFamily:"'Space Grotesk','Inter',sans-serif",color:sobra>=0?T.indigo:T.red}}>{fmtBRL(sobra)}</div>
+                  </div>
+                  {[["Entradas",filteredInc,T.green,false,"income"],["Saídas",filteredExp,T.red,true,"expense"]].map(([l,v,c,up,ty])=><div key={l}>
+                    <div style={{display:"flex",alignItems:"center",gap:5,fontSize:13,color:T.sub,fontWeight:500}}><span style={{color:c,display:"flex"}}><Arrow up={up}/></span>{l}</div>
+                    <div style={{fontSize:isMob?16:19,fontWeight:700,color:c,whiteSpace:"nowrap"}}>{fmtBRL(v)}</div>
+                    <div style={{fontSize:12,color:T.sub}}>{cnt(ty)} {cnt(ty)===1?"lançamento":"lançamentos"}</div>
+                  </div>)}
+                </div>
+                {!filtOn&&filteredInc>0&&<div style={{marginTop:14}}>
+                  <div style={{height:8,borderRadius:4,background:"#BFE0D2",overflow:"hidden"}}><div style={{height:8,width:Math.min(pct,100)+"%",background:T.red,transition:"width .35s"}}/></div>
+                  <div style={{fontSize:12,color:T.sub,marginTop:6}}>{sobra<0?`As saídas passaram das entradas em ${fmtBRL(-sobra)}`:`${pct}% das entradas já têm destino`}</div>
+                </div>}
+              </div>;})()}
 
-            {isFut&&<div style={{background:T.indigoBg,border:"1px solid #c7d2fe",borderRadius:10,padding:"8px 14px",marginBottom:14,fontSize:12,color:T.indigo}}>🔮 Itens tracejados são projeções automáticas</div>}
+            {isFut&&<div style={{background:T.indigoBg,border:"1px solid #c7d2fe",borderRadius:10,padding:"8px 14px",marginBottom:14,fontSize:12,color:T.indigo}}>🔮 Itens marcados como “previsto” são projeções automáticas</div>}
 
-            {goalOptList()}
             {(filteredTx.length>0||goalOpts.length===0)&&txList(filteredTx)}
+            {goalOptList()}
           </div>
         )}
 
@@ -1975,7 +2032,7 @@ service cloud.firestore {
                       <span>✅</span><span style={{flex:1}}>Pagamento em {pp.date.split("-").reverse().join("/")} · {payById(pp.accountId)?.name||"?"}</span><b style={{color:T.green}}>{fmtBRL(pp.amount)}</b>
                       <button onClick={()=>{if(window.confirm("Excluir este pagamento da fatura?"))upd({cardPayments:cardPays.filter(x=>x.id!==pp.id)});}} aria-label="Excluir pagamento" style={{border:"none",background:"none",cursor:"pointer"}}>🗑</button>
                     </div>)}
-                    {f.items.length===0?<p style={{padding:16,fontSize:12,color:T.dim}}>Nenhuma compra nesta fatura.</p>:f.items.map(txRow)}
+                    {f.items.length===0?<p style={{padding:16,fontSize:12,color:T.dim}}>Nenhuma compra nesta fatura.</p>:f.items.map(t=>txRow(t))}
                   </div>}
                 </div>;})}
             </div>
