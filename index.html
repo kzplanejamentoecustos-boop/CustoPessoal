@@ -447,7 +447,7 @@ function mergeData(base,local,remote){
 }
 const fbErrMsg=err=>{
   const c=(err&&err.code)||"";
-  const m={"permission-denied":"Sem permissão. Seu acesso ainda não foi liberado na regra de segurança do Firebase (menu → Meu acesso).",
+  const m={"permission-denied":"Sem permissão. A regra de segurança do Firebase ainda não libera a sua área de dados.",
     "auth/invalid-credential":"E-mail ou senha incorretos.","auth/wrong-password":"E-mail ou senha incorretos.","auth/user-not-found":"E-mail não cadastrado. Use \"Criar acesso\".",
     "auth/email-already-in-use":"Este e-mail já tem acesso. Use \"Entrar\".","auth/weak-password":"A senha precisa ter pelo menos 6 caracteres.",
     "auth/invalid-email":"E-mail inválido.","auth/too-many-requests":"Muitas tentativas. Espere alguns minutos e tente de novo.",
@@ -768,8 +768,22 @@ function App(){
   const saveTimerRef=useRef(null);
   const detachCloud=()=>{setFbProfile("");baseRef.current=null;revRef.current=0;pendingRemoteRef.current=null;setSyncSt("idle");lsSet("fc_lastProfile",null);};
 
-  const fbAssertReady=async()=>{await fbWait();if(!window.FB)throw new Error("Firebase não inicializou (script bloqueado por adblock/rede?).");};
-  const fbDocRef=name=>window.FB.doc(window.FB.db,FB_COLLECTION,name);
+  // ── Área de dados: quem está na regra do grupo usa a coleção compartilhada; os demais usam uma área só deles ──
+  const FB_PRIVATE="FinControl Usuarios";
+  const scopeRef=useRef({uid:null,path:null});
+  const[isPriv,setIsPriv]=useState(null); // null = ainda não verificado
+  const resolveScope=async()=>{
+    const uid=window.FB.auth.currentUser?.uid;
+    if(!uid)throw new Error("Entre com seu e-mail e senha para acessar os dados.");
+    if(scopeRef.current.uid===uid)return;
+    let priv=false;
+    try{await fbCall(window.FB.getDoc(window.FB.doc(window.FB.db,FB_COLLECTION,"_acesso")));}
+    catch(err){if(!/permission-denied/.test(err?.code||""))throw err;priv=true;} // só muda de área se o acesso for negado, nunca por falha de rede
+    if(window.FB.auth.currentUser?.uid!==uid)throw new Error("O acesso mudou durante a verificação. Tente de novo.");
+    scopeRef.current={uid,path:priv?[FB_PRIVATE,uid,"perfis"]:[FB_COLLECTION]};setIsPriv(priv);
+  };
+  const fbAssertReady=async()=>{await fbWait();if(!window.FB)throw new Error("Firebase não inicializou (script bloqueado por adblock/rede?).");await resolveScope();};
+  const fbDocRef=(...p)=>window.FB.doc(window.FB.db,...scopeRef.current.path,...p);
 
   const saveFirebase=async(name,data)=>{
     await fbAssertReady();
@@ -787,7 +801,7 @@ function App(){
   const listFirebaseProfiles=async()=>{
     await fbAssertReady();
     let snap;
-    try{snap=await fbCall(window.FB.getDocs(window.FB.collection(window.FB.db,FB_COLLECTION)));}
+    try{snap=await fbCall(window.FB.getDocs(window.FB.collection(window.FB.db,...scopeRef.current.path)));}
     catch(err){console.error("[Firebase] erro ao listar perfis:",err);throw err;}
     return snap.docs.map(d=>{const v=d.data()||{};return{id:d.id,userName:v.userName||d.id,updatedAt:v._updatedAt||null,txCount:(v.transactions||[]).length};}).sort((a,b)=>(b.updatedAt||"").localeCompare(a.updatedAt||""));
   };
@@ -940,7 +954,7 @@ function App(){
     clearTimeout(saveTimerRef.current);
     const p=fbProfileRef.current;if(p&&editVerRef.current!==savedVerRef.current){try{await saveCloud(p);}catch{}}
     try{await window.FB.signOut(window.FB.auth);}catch{}
-    setAccessMod(false);setMoreMod(false);setLgMode("in");setLgErr("");setFbProfile("");baseRef.current=null;revRef.current=0;setState({...INIT});setDirty(false);setLoaded(false);
+    scopeRef.current={uid:null,path:null};setIsPriv(null);setAccessMod(false);setMoreMod(false);setLgMode("in");setLgErr("");setFbProfile("");baseRef.current=null;revRef.current=0;setState({...INIT});setDirty(false);setLoaded(false);
   };
   const[roboUid,setRoboUid]=useState(()=>lsGet("fc_roboUid")||"");
   const rulesText=(uids,robo)=>`rules_version = '2';
@@ -953,6 +967,12 @@ service cloud.firestore {
         && request.auth.uid in [${uids.filter(Boolean).map(u=>`'${u}'`).join(", ")}];
       // Planejador de Viagem: continua como hoje (sem login)
       allow read, write: if col == 'Planejador de Viagem';
+    }
+    // Área privada: cada pessoa acessa somente os próprios dados
+    match /{col}/{dono}/perfis/{rest=**} {
+      allow read, write: if col == 'FinControl Usuarios'
+        && request.auth != null
+        && request.auth.uid == dono;
     }${robo?`
     // Robô do Open Finance: só a área "banco" de cada perfil
     match /{col}/{perfil}/banco/{d} {
@@ -975,14 +995,15 @@ service cloud.firestore {
         <div style={{display:"flex",gap:8,alignItems:"center"}}><code style={{flex:1,fontSize:12,background:T.white,border:`1px solid ${T.border}`,borderRadius:6,padding:"6px 8px",wordBreak:"break-all"}}>{authUser.uid}</code>
           <Btn variant="ghost" onClick={()=>copyText(authUser.uid,"📋 ID copiado")} style={{padding:"7px 10px",fontSize:12}}>Copiar</Btn></div>
       </div>
-      <div>
+      {isPriv!==false&&<div style={{background:T.greenBg,borderRadius:10,padding:12,fontSize:12,color:T.text,lineHeight:1.5}}>{isPriv?<><b>🔒 Área privada.</b> Seus perfis ficam separados e só este login pode abri-los pelo app.</>:"Área de dados ainda não verificada."}</div>}
+      {isPriv===false&&<div>
         <Label>Regra de segurança do Firebase</Label>
         <p style={{fontSize:12,color:T.sub,lineHeight:1.5,marginBottom:8}}>Libera os dados do FinControl só para vocês dois e mantém o Planejador de Viagem funcionando como hoje. Cole aqui o ID de acesso da outra pessoa (ela vê o dela neste mesmo menu), depois copie a regra e cole no Firebase em <b>Firestore Database → Regras</b> → <b>Publicar</b>.</p>
         <Inp value={otherUid} onChange={e=>{const v=e.target.value.trim();setOtherUid(v);lsSet("fc_otherUid",v);}} placeholder="ID de acesso da outra pessoa"/>
         <Inp value={roboUid} onChange={e=>{const v=e.target.value.trim();setRoboUid(v);lsSet("fc_roboUid",v);}} placeholder="ID do robô do Open Finance (opcional)" style={{marginTop:8}}/>
         <textarea readOnly value={rulesText([authUser.uid,otherUid],roboUid)} rows={9} style={{...inp,marginTop:8,fontFamily:"ui-monospace,Menlo,monospace",fontSize:11,resize:"vertical"}}/>
         <Btn onClick={()=>copyText(rulesText([authUser.uid,otherUid],roboUid),"📋 Regra copiada")} style={{width:"100%",marginTop:8,padding:10}}>Copiar regra</Btn>
-      </div>
+      </div>}
       <Btn variant="danger" onClick={doLogout} style={{padding:10}}>Sair deste aparelho</Btn>
     </div>
   </Modal>;
@@ -1177,7 +1198,7 @@ service cloud.firestore {
     let un=()=>{},alive=true;
     fbAssertReady().then(()=>{
       if(!alive)return;
-      un=window.FB.onSnapshot(window.FB.doc(window.FB.db,FB_COLLECTION,fbProfile,"banco","dados"),snap=>{
+      un=window.FB.onSnapshot(fbDocRef(fbProfile,"banco","dados"),snap=>{
         if(!snap.exists()){setBank(null);return;}
         try{setBank(JSON.parse(snap.data().json));}catch{setBank(null);}
       },err=>console.warn("[banco]",err));
