@@ -1433,12 +1433,23 @@ service cloud.firestore {
       // If transaction belongs to a group, propagate catId, desc, payAccId and dedup fields to ALL group members
       const gid=txMod.groupId;
       if(gid){
-        upd({transactions:txsAll.map(t=>t.groupId===gid?{...t,...(t.id===txMod.id?{paid:base.paid}:{}),catId:base.catId,desc:base.desc,payAccId:base.payAccId,amount:parseFloat(txF.amount),installments:total,dedupCard:base.dedupCard,dedupCardAmount:base.dedupCardAmount}:t.id===txMod.id?{...t,...base,installments:total,installmentOf:parseInt(txF.startInst)||1}:t)});
+        // Datas das parcelas: mesmo dia todo mês; se o mês não tem esse dia, usa o último dia do mês.
+        // Data alterada: a parcela editada muda e as seguintes acompanham. Parcela antiga que pulou o mês curto (caiu nos dias 1 a 3 do mês seguinte): volta para o último dia do mês certo.
+        const num=t=>+t.installmentOf||1,n0=num(txMod);
+        const first=txsAll.filter(t=>t.groupId===gid).reduce((m,t)=>num(t)<num(m)?t:m,txMod);
+        const moved=!!txF.date&&txF.date!==txMod.date;
+        const day=d=>+d.slice(8,10);
+        const skipped=t=>!t.extId&&day(first.date)>28&&day(t.date)<=3&&mOf(t.date)===addM(mOf(first.date),num(t)-num(first)+1);
+        const isLast=moved&&addMonthsDate(txF.date.slice(0,8)+"31",0)===txF.date;
+        const dia=isLast&&day(first.date)>day(txF.date)?first.date.slice(8,10):(txF.date||"").slice(8,10);
+        const newDate=t=>moved?(t.id===txMod.id?{date:txF.date}:num(t)>n0?{date:addMonthsDate(txF.date.slice(0,8)+dia,num(t)-n0)}:{})
+          :skipped(t)?{date:addMonthsDate(first.date,num(t)-num(first))}:{};
+        upd({transactions:txsAll.map(t=>t.groupId===gid?{...t,...newDate(t),...(t.id===txMod.id?{paid:base.paid}:{}),catId:base.catId,desc:base.desc,payAccId:base.payAccId,amount:parseFloat(txF.amount),installments:total,dedupCard:base.dedupCard,dedupCardAmount:base.dedupCardAmount}:t.id===txMod.id?{...t,...base,installments:total,installmentOf:parseInt(txF.startInst)||1}:t)});
       } else {
         upd({transactions:txsAll.map(t=>t.id===txMod.id?{...t,...base,installments:total,installmentOf:parseInt(txF.startInst)||1}:t)});
       }
     }
-    else if(total>1){const start=Math.max(1,Math.min(total,parseInt(txF.startInst)||1));const gid=Date.now();upd({transactions:[...txsAll,...Array.from({length:total-start+1},(_,i)=>{const d=new Date(txF.date);d.setMonth(d.getMonth()+i);return{id:gid+i,...base,date:d.toISOString().split("T")[0],installments:total,installmentOf:start+i,groupId:gid,recurring:false,paid:i===0?base.paid:(base.paid===null?null:false)};})]});}
+    else if(total>1){const start=Math.max(1,Math.min(total,parseInt(txF.startInst)||1));const gid=Date.now();upd({transactions:[...txsAll,...Array.from({length:total-start+1},(_,i)=>{return{id:gid+i,...base,date:addMonthsDate(txF.date,i),installments:total,installmentOf:start+i,groupId:gid,recurring:false,paid:i===0?base.paid:(base.paid===null?null:false)};})]});}
     else upd({transactions:[...txsAll,{id:Date.now(),...base}]});
     setTxMod(false);setShowCalc(false);setCalcExpr("");setCalcResult("");
   };
@@ -1477,8 +1488,7 @@ service cloud.firestore {
     chosen.forEach((it,idx)=>{
       const gid=Date.now()+idx*1000;
       const newTx=Array.from({length:it.total-it.current+1},(_,i)=>{
-        const d=new Date(base);d.setMonth(d.getMonth()+i);
-        return{id:gid+i,desc:it.desc,catId:it.catId,payAccId:it.payAccId||importPayAcc,amount:it.amount,type:"expense",date:d.toISOString().split("T")[0],installments:it.total,installmentOf:it.current+i,groupId:gid,recurring:false};
+        return{id:gid+i,desc:it.desc,catId:it.catId,payAccId:it.payAccId||importPayAcc,amount:it.amount,type:"expense",date:addMonthsDate(base,i),installments:it.total,installmentOf:it.current+i,groupId:gid,recurring:false};
       });
       allNew=[...allNew,...newTx];
     });
