@@ -187,6 +187,19 @@ function effMonth(t,payAccs){
 }
 const GOAL_META={goal:"🎯",travel:"✈️",purchase:"🛍️",emergency:"🛡️"};
 const GOAL_C={goal:"#4f46e5",travel:"#2563eb",purchase:"#d97706",emergency:"#059669"};
+// Metas: quanto guardar por mês até o prazo. Conta só meses completos, para o valor fechar até a data; arredonda o centavo para cima.
+function goalPlan(target,saved,deadline){
+  const rem=Math.round(((+target||0)-(+saved||0))*100)/100;
+  if(!(+target>0)||!/^\d{4}-\d{2}-\d{2}$/.test(deadline||""))return null;
+  if(rem<=0)return{done:true};
+  const[y,m,d]=deadline.split("-").map(Number),t=new Date();
+  const days=Math.round((Date.UTC(y,m-1,d)-Date.UTC(t.getFullYear(),t.getMonth(),t.getDate()))/864e5);
+  if(days<0)return{late:true,rem};
+  const lastDay=new Date(y,m,0).getDate();
+  const months=(y-t.getFullYear())*12+(m-1-t.getMonth())-(d<Math.min(t.getDate(),lastDay)?1:0);
+  const count=Math.max(1,months);
+  return{rem,count,value:Math.ceil(Math.round(rem*100)/count)/100};
+}
 const EMOJIS=["💼","💻","📈","💰","🏦","🏠","🚗","🍔","💊","📚","🎮","👕","📱","📦","🔧","🛒","🎁","⚡","✈️","🛡️","💎","🏥","🎓","🍕","☕","🐶","🏊","🌿","🚀","🎨"];
 const PALETTE=["#059669","#4f46e5","#2563eb","#f59e0b","#ef4444","#ec4899","#8b5cf6","#14b8a6","#f97316","#0891b2","#84cc16","#7c3aed","#64748b","#e11d48","#0ea5e9","#d97706"];
 const BILL_CATS=["Moradia","Energia","Água","Internet","Telefone","Streaming","Seguro","Cartão","Financiamento","Escola","Academia","Plano de Saúde","Outro"];
@@ -1941,7 +1954,7 @@ service cloud.firestore {
               {state.goals.length===0&&<div style={{textAlign:"center",padding:56,color:T.dim,gridColumn:"1/-1"}}>Nenhuma meta ainda. 🎯</div>}
               {state.goals.map(g=>{
                 const pct=g.target>0?Math.min(g.saved/g.target*100,100):0,rem=g.target-g.saved,gc=GOAL_C[g.type]||T.indigo;
-                let dL=null,mL=null;if(g.deadline){const diff=new Date(g.deadline)-new Date();dL=Math.ceil(diff/86400000);mL=diff/(30*86400000);}
+                const plan=goalPlan(g.target,g.saved,g.deadline);let dL=null;if(g.deadline){const diff=new Date(g.deadline)-new Date();dL=Math.ceil(diff/86400000);}
                 const cl=g.checklist||[],done=cl.filter(i=>i.status!=="open").length,clPaid=cl.filter(i=>i.status==="paid").reduce((a,i)=>a+(i.amount||0),0);
                 return<Card key={g.id} style={{border:`1px solid ${T.border}`,transition:"box-shadow .2s"}} onMouseEnter={e=>e.currentTarget.style.boxShadow="0 4px 16px rgba(0,0,0,.08)"} onMouseLeave={e=>e.currentTarget.style.boxShadow="0 1px 3px rgba(0,0,0,.04)"}>
                   <div style={{display:"flex",alignItems:"flex-start",gap:10,marginBottom:14}}>
@@ -1961,7 +1974,7 @@ service cloud.firestore {
                     <span><span style={{color:gc,fontWeight:700}}>{fmtBRL(g.saved)}</span> <span style={{color:T.dim}}>guardado</span></span>
                     <span style={{color:T.dim}}>Meta: {fmtBRL(g.target)}</span>
                   </div>
-                  <div style={{fontSize:11,color:T.dim,marginBottom:12}}>Falta: <span style={{color:T.amber,fontWeight:700}}>{fmtBRL(rem)}</span>{mL!==null&&mL>0&&rem>0&&<span> · <span style={{color:T.text,fontWeight:600}}>{fmtBRL(rem/mL)}/mês</span> para bater</span>}</div>
+                  <div style={{fontSize:11,color:T.dim,marginBottom:12}}>Falta: <span style={{color:T.amber,fontWeight:700}}>{fmtBRL(rem)}</span>{plan&&plan.value>0&&<span> · <span style={{color:T.text,fontWeight:600}}>{fmtBRL(plan.value)}/mês</span> para bater ({plan.count}x)</span>}</div>
                   {g.notes&&<div style={{background:T.muted,borderRadius:8,padding:"9px 11px",fontSize:11,color:T.sub,marginBottom:10,whiteSpace:"pre-wrap",wordBreak:"break-word",border:`1px solid ${T.border}`}}>📝 {g.notes}</div>}
                   {cl.length>0&&<div style={{background:T.muted,borderRadius:8,padding:"8px 11px",marginBottom:10,display:"flex",justifyContent:"space-between",alignItems:"center",cursor:"pointer",border:`1px solid ${T.border}`,transition:"border-color .15s"}} onClick={()=>setChkGoal(g)} onMouseEnter={e=>e.currentTarget.style.borderColor=gc} onMouseLeave={e=>e.currentTarget.style.borderColor=T.border}>
                     <span style={{fontSize:12,color:T.sub}}>📋 <span style={{color:gc,fontWeight:700}}>{done}/{cl.length}</span> itens</span>
@@ -2489,6 +2502,15 @@ service cloud.firestore {
             <div><Label>Já guardado</Label><Inp type="number" value={goalF.saved} onChange={e=>setGoalF(f=>({...f,saved:e.target.value}))} placeholder="0"/></div>
           </div>
           <div><Label>Prazo</Label><Inp type="date" value={goalF.deadline} onChange={e=>setGoalF(f=>({...f,deadline:e.target.value}))}/></div>
+          <div><Label>Quanto guardar por mês</Label>
+            {(()=>{const p=goalPlan(goalF.target,goalF.saved,goalF.deadline);
+              const box=(bg,c,x)=><div aria-live="polite" style={{background:bg,color:c,borderRadius:9,padding:"10px 12px",fontSize:12.5,lineHeight:1.5}}>{x}</div>;
+              if(!p)return box(T.muted,T.sub,"Informe o valor total e o prazo para calcular quanto guardar.");
+              if(p.done)return box(T.greenBg,T.green,"Você já guardou o valor desta meta.");
+              if(p.late)return box(T.redBg,T.red,`O prazo já passou e ainda faltam ${fmtBRL(p.rem)}. Escolha uma nova data.`);
+              return box(T.greenBg,T.text,<>Guarde <b style={{fontSize:16,color:T.green}}>{fmtBRL(p.value)}</b> por mês<div style={{fontSize:11.5,color:T.sub}}>Faltam {fmtBRL(p.rem)} em {p.count} {p.count===1?"mês":"meses"}.</div></>);
+            })()}
+          </div>
           <div><Label>Anotações</Label><textarea value={goalF.notes} onChange={e=>setGoalF(f=>({...f,notes:e.target.value}))} rows={3} style={{...inp,resize:"vertical"}}/></div>
         </div>
         <div style={{display:"flex",gap:8,marginTop:16}}><Btn onClick={saveGoal} style={{flex:1,padding:10}}>Salvar</Btn><Btn variant="ghost" onClick={()=>setGoalMod(false)} style={{padding:"10px 16px"}}>Cancelar</Btn></div>
