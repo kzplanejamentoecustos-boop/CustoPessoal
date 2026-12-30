@@ -711,6 +711,7 @@ function App(){
   const[showProj,setShowProj]=useState(true);
   const[sortMode,setSortMode]=useState("split"); // "split" (entradas | saídas), "date" ou "paycat"
   const[showFilt,setShowFilt]=useState(false);
+  const[cardOpen,setCardOpen]=useState(true); // composição da linha "Cartão" aberta
   const[showCalc,setShowCalc]=useState(false);
   const[calcExpr,setCalcExpr]=useState("");
   const[calcResult,setCalcResult]=useState("");
@@ -778,7 +779,7 @@ function App(){
   const blankAsset={name:"",type:"conta",value:"",notes:""};
   const[assetF,setAssetF]=useState(blankAsset);
   const blankPay={name:"",icon:"💳",color:T.indigo,tipo:"outro",vencDay:""};
-  const mkTx=useCallback(type=>({desc:"",amount:"",catId:(state.categories||[]).find(c=>c.type===(type||"expense"))?.id||"",payAccId:"",date:today(),type:type||"expense",installMode:"new",installments:"1",startInst:"1",recurring:false,dedupCard:false,dedupCardAmount:"",paid:true}),[state.categories]);
+  const mkTx=useCallback(type=>({desc:"",amount:"",catId:(state.categories||[]).find(c=>c.type===(type||"expense"))?.id||"",payAccId:"",date:today(),type:type||"expense",installMode:"new",installments:"1",startInst:"1",recurring:false,dedupCard:false,dedupCardAmount:"",cardGroup:false,paid:true}),[state.categories]);
   const[txF,setTxF]=useState(mkTx("expense"));
   const[goalF,setGoalF]=useState(blankGoal);
   const[catFrm,setCatFrm]=useState(blankCat);
@@ -1114,6 +1115,8 @@ service cloud.firestore {
   },[allTx,catF,payF,sortMode,q,cats,payAccs]);
 
   const realTx=allTx.filter(t=>!t.isBill);
+  // cardGroup: o gasto conta normalmente nos totais e aparece dentro da linha "Cartão" (soma dos marcados).
+  // dedupCard: regra antiga, mantida só para os lançamentos que já estavam marcados (fora do total).
   // For dedup: if dedupCardAmount set → only dedup that partial amount; else dedup full amount
   const effAmount=t=>t.type!=="expense"?t.amount:t.dedupCard?(t.dedupCardAmount!=null?t.amount-t.dedupCardAmount:0):t.amount;
 
@@ -1260,10 +1263,10 @@ service cloud.firestore {
   // linha de lançamento (lista agrupada por dia)
   // inCol: linha dentro das colunas Entradas/Saídas (mostra a data, pois ali não há cabeçalho de dia)
   const dM=d=>d.slice(8,10)+"/"+d.slice(5,7);
-  const txRow=(t,inCol=false)=>{
+  const txRow=(t,inCol=false,comp=false)=>{
     const cp=inCol&&!isMob,isT=t.type==="transfer",cat=catById(t.catId),acc=payById(t.payAccId),isP=!!t.isProj,card=isCard(acc),pd=isPaid(t);
     const color=isT?T.blue:t.type==="income"?T.green:T.red;
-    const sub=isT?(inCol?dM(t.date)+" · ":"")+`${payById(t.fromId)?.name||"?"} → ${payById(t.toId)?.name||"?"}`:[inCol&&dM(t.date),(!inCol||t.type==="income")&&cat?.name,acc?.name].filter(Boolean).join(" · ");
+    const sub=isT?(inCol?dM(t.date)+" · ":"")+`${payById(t.fromId)?.name||"?"} → ${payById(t.toId)?.name||"?"}`:[inCol&&dM(t.date),(!inCol||comp||t.type==="income")&&cat?.name,acc?.name].filter(Boolean).join(" · ");
     return<div key={String(t.id)} className="fc-row2" onClick={()=>isT?openTransfer(t):openEditTx(t)} style={{display:"flex",alignItems:"center",gap:11,padding:cp?"5px 14px":"11px 14px",borderBottom:`1px solid ${T.muted}`,cursor:"pointer",background:isP?"#FAFBFD":T.white}}>
       <div style={{width:cp?30:38,height:cp?30:38,borderRadius:"50%",background:isT?T.blueBg:(cat?.color||"#94a3b8")+"22",display:"flex",alignItems:"center",justifyContent:"center",fontSize:cp?14:isT?18:17,color:T.blue,flexShrink:0}}>{isT?"⇄":cat?.icon||"📦"}</div>
       <div style={{flex:1,minWidth:0}}>
@@ -1273,12 +1276,13 @@ service cloud.firestore {
           {t.installments>1&&<Chip color={T.blue} style={{fontSize:10,...(cp?{padding:"0 6px"}:{})}}>{t.installmentOf}/{t.installments}</Chip>}
           {t.recurring&&<Chip color={T.green} style={{fontSize:10,...(cp?{padding:"0 6px"}:{})}}>fixa</Chip>}
           {isP&&<Chip color={T.indigo} style={{fontSize:10,...(cp?{padding:"0 6px"}:{})}}>previsto</Chip>}
+          {t.cardGroup&&!comp&&<Chip color={T.indigo} style={{fontSize:10,...(cp?{padding:"0 6px"}:{})}}>💳 cartão</Chip>}
           {t.goalId!=null&&<Chip color={T.indigo} style={{fontSize:10,...(cp?{padding:"0 6px"}:{})}}>🎯 meta</Chip>}
           {t.extId&&<Chip color={T.slate} style={{fontSize:10,...(cp?{padding:"0 6px"}:{})}}>🏦 banco</Chip>}
         </div>
       </div>
       <div style={{textAlign:"right",flexShrink:0}}>
-        <div style={{fontSize:14.5,fontWeight:700,color,whiteSpace:"nowrap"}}>{t.type==="expense"?"−":isT?"":"+"}{fmtBRL(t.type==="expense"?effAmount(t):t.amount)}</div>
+        <div style={{fontSize:14.5,fontWeight:comp?600:700,color:comp?T.sub:color,whiteSpace:"nowrap"}}>{comp?"":t.type==="expense"?"−":isT?"":"+"}{fmtBRL(t.type==="expense"?effAmount(t):t.amount)}</div>
         {!isT&&!card&&!isP&&!pd&&<div style={{display:"inline-block",fontSize:11,color:"#7A5A17",background:T.amberBg,borderRadius:5,padding:cp?"0 7px":"1px 7px",marginTop:cp?0:2,fontWeight:700}}>{t.type==="income"?"a receber":"a pagar"}</div>}
         {card&&<div style={{fontSize:11,color:T.sub}}>fatura</div>}
       </div>
@@ -1344,8 +1348,27 @@ service cloud.firestore {
   const txSplit=list=>{
     const inc=list.filter(t=>t.type==="income"),exp=list.filter(t=>t.type==="expense"),trs=list.filter(t=>t.type==="transfer");
     const pend=l=>sumTx(l.filter(t=>!isCard(payById(t.payAccId))&&(t.isProj||!isPaid(t))));
-    const by={};exp.forEach(t=>{const c=catById(t.catId),k=c?c.id:"";(by[k]=by[k]||{cat:c,items:[]}).items.push(t);});
+    const inCard=exp.filter(t=>t.cardGroup&&!t.dedupCard),by={};exp.filter(t=>!inCard.includes(t)).forEach(t=>{const c=catById(t.catId),k=c?c.id:"";(by[k]=by[k]||{cat:c,items:[]}).items.push(t);});
     const groups=Object.values(by).map(g=>({...g,total:sumTx(g.items)})).sort((a,b)=>b.total-a.total);
+    const cardBox=()=>{
+      if(!inCard.length)return null;
+      const cp=!isMob,mk=inCard.filter(t=>!t.isProj&&t.goalId==null&&!isCard(payById(t.payAccId))),allPd=mk.length>0&&mk.every(isPaid);
+      const tog=()=>{const ids=new Set(mk.map(t=>t.id));upd({transactions:state.transactions.map(x=>ids.has(x.id)?{...x,paid:!allPd}:x)});};
+      return<div style={{borderBottom:`1px solid ${T.border}`}}>
+        <div style={{display:"flex",alignItems:"center",gap:11,padding:cp?"6px 14px":"11px 14px",background:T.indigoBg}}>
+          <button onClick={()=>setCardOpen(o=>!o)} aria-expanded={cardOpen} style={{flex:1,minWidth:0,display:"flex",alignItems:"center",gap:11,border:"none",background:"none",padding:0,cursor:"pointer",textAlign:"left",color:T.indigo}}>
+            <span style={{width:cp?30:38,height:cp?30:38,borderRadius:10,background:T.indigo,color:"#fff",display:"flex",alignItems:"center",justifyContent:"center",flexShrink:0}}><Icon name="card" size={17}/></span>
+            <span style={{flex:1,minWidth:0}}>
+              <span style={{display:"block",fontSize:14,fontWeight:700}}>Cartão <span aria-hidden="true" style={{display:"inline-block",transform:cardOpen?"rotate(90deg)":"none",transition:"transform .15s"}}>›</span></span>
+              <span style={{display:"block",fontSize:12,color:T.sub}}>soma de {inCard.length} {inCard.length===1?"gasto":"gastos"}</span>
+            </span>
+            <span style={{fontSize:14.5,fontWeight:700,color:T.red,whiteSpace:"nowrap"}}>−{fmtBRL(sumTx(inCard))}</span>
+          </button>
+          {mk.length===0?<span style={{width:cp?26:28,flexShrink:0}}/>:<button onClick={tog} aria-label={allPd?"Cartão: tudo pago":"Cartão: pendente"} title={allPd?"Tudo pago — toque para marcar todos como pendentes":"Toque para marcar todos como pagos"} style={{width:cp?26:28,height:cp?26:28,borderRadius:"50%",border:`2px solid ${allPd?T.white:T.amber}`,background:allPd?T.white:"transparent",color:T.slate,fontSize:14,fontWeight:700,cursor:"pointer",flexShrink:0,display:"flex",alignItems:"center",justifyContent:"center",padding:0}}>{allPd?"✓":""}</button>}
+        </div>
+        {cardOpen&&<div role="group" aria-label="Composição do cartão" style={{marginLeft:cp?28:20,borderLeft:`2px solid ${T.indigoBg}`}}>{inCard.map(t=>txRow(t,true,true))}</div>}
+      </div>;
+    };
     const col=(title,l,color,bg,up,pendLbl,body)=><section aria-label={title} style={{background:T.white,borderRadius:12,border:`1px solid ${T.border}`,overflow:"hidden",minWidth:0}}>
       <div style={{display:"flex",alignItems:"center",gap:8,padding:isMob?"12px 14px":"7px 14px",background:bg,color}}>
         <Arrow up={up}/>
@@ -1371,12 +1394,12 @@ service cloud.firestore {
           {goalOptList(true)}
           {!isMob&&trBox}
         </div>
-        {col("Saídas",exp,"#A23B34",T.redBg,true,"a pagar",groups.map(g=><div key={g.cat?.id||"sem"}>
+        {col("Saídas",exp,"#A23B34",T.redBg,true,"a pagar",<>{cardBox()}{groups.map(g=><div key={g.cat?.id||"sem"}>
           <div style={{display:"flex",justifyContent:"space-between",gap:10,padding:isMob?"7px 14px":"4px 14px",background:T.bg,borderBottom:`1px solid ${T.muted}`,fontSize:12,fontWeight:600,color:T.sub}}>
             <span>{g.cat?.name||"Sem categoria"}</span><span style={{whiteSpace:"nowrap"}}>{fmtBRL(g.total)}</span>
           </div>
           {g.items.map(t=>txRow(t,true))}
-        </div>))}
+        </div>)}</>)}
         {isMob&&trBox}
       </div>;
   };
@@ -1614,13 +1637,13 @@ service cloud.firestore {
     }
     // For projected installments, find the real base transaction to edit
     const realT=(t.isProj&&t.groupId)?state.transactions.find(x=>x.groupId===t.groupId&&!x.isProj)||t:t;
-    setTxF({desc:realT.desc,amount:String(realT.amount),catId:realT.catId||"",payAccId:realT.payAccId||"",date:realT.date,type:realT.type,installments:String(realT.installments||1),installMode:"new",startInst:String(realT.installmentOf||1),recurring:!!realT.recurring,recId:realT.recurring?recKey(realT):null,paid:isPaid(realT),dedupCard:!!realT.dedupCard,dedupCardAmount:realT.dedupCardAmount?String(realT.dedupCardAmount):""});
+    setTxF({desc:realT.desc,amount:String(realT.amount),catId:realT.catId||"",payAccId:realT.payAccId||"",date:realT.date,type:realT.type,installments:String(realT.installments||1),installMode:"new",startInst:String(realT.installmentOf||1),recurring:!!realT.recurring,recId:realT.recurring?recKey(realT):null,paid:isPaid(realT),dedupCard:!!realT.dedupCard,dedupCardAmount:realT.dedupCardAmount?String(realT.dedupCardAmount):"",cardGroup:!!realT.cardGroup});
     setTxMod(t.isProj&&t.groupId?{...realT,_editAllGroup:true}:realT);
   };
   const saveTx=()=>{
     if(!txF.desc.trim()||!txF.amount)return;
     const dedupAmt=txF.dedupCard&&txF.dedupCardAmount&&parseFloat(txF.dedupCardAmount)>0?parseFloat(txF.dedupCardAmount):null;
-    const base={desc:txF.desc.trim(),catId:txF.catId,payAccId:txF.payAccId,date:txF.date,type:txF.type,amount:parseFloat(txF.amount),recurring:txF.type==="income"?!!txF.recurring:false,dedupCard:txF.type==="expense"?!!txF.dedupCard:false,dedupCardAmount:txF.type==="expense"&&txF.dedupCard?dedupAmt:null,paid:isCard(payAccs.find(p=>p.id===txF.payAccId))?null:!!txF.paid};
+    const base={desc:txF.desc.trim(),catId:txF.catId,payAccId:txF.payAccId,date:txF.date,type:txF.type,amount:parseFloat(txF.amount),recurring:txF.type==="income"?!!txF.recurring:false,dedupCard:txF.type==="expense"?!!txF.dedupCard:false,dedupCardAmount:txF.type==="expense"&&txF.dedupCard?dedupAmt:null,cardGroup:txF.type==="expense"&&!txF.dedupCard&&!!txF.cardGroup,paid:isCard(payAccs.find(p=>p.id===txF.payAccId))?null:!!txF.paid};
     const total=Math.max(1,parseInt(txF.installments)||1);
     let txsAll=state.transactions;
     if(base.recurring){
@@ -1645,7 +1668,7 @@ service cloud.firestore {
         const dia=isLast&&day(first.date)>day(txF.date)?first.date.slice(8,10):(txF.date||"").slice(8,10);
         const newDate=t=>moved?(t.id===txMod.id?{date:txF.date}:num(t)>n0?{date:addMonthsDate(txF.date.slice(0,8)+dia,num(t)-n0)}:{})
           :skipped(t)?{date:addMonthsDate(first.date,num(t)-num(first))}:{};
-        upd({transactions:txsAll.map(t=>t.groupId===gid?{...t,...newDate(t),...(t.id===txMod.id?{paid:base.paid}:{}),catId:base.catId,desc:base.desc,payAccId:base.payAccId,amount:parseFloat(txF.amount),installments:total,dedupCard:base.dedupCard,dedupCardAmount:base.dedupCardAmount}:t.id===txMod.id?{...t,...base,installments:total,installmentOf:parseInt(txF.startInst)||1}:t)});
+        upd({transactions:txsAll.map(t=>t.groupId===gid?{...t,...newDate(t),...(t.id===txMod.id?{paid:base.paid}:{}),catId:base.catId,desc:base.desc,payAccId:base.payAccId,amount:parseFloat(txF.amount),installments:total,dedupCard:base.dedupCard,dedupCardAmount:base.dedupCardAmount,cardGroup:base.cardGroup}:t.id===txMod.id?{...t,...base,installments:total,installmentOf:parseInt(txF.startInst)||1}:t)});
       } else {
         upd({transactions:txsAll.map(t=>t.id===txMod.id?{...t,...base,installments:total,installmentOf:parseInt(txF.startInst)||1}:t)});
       }
@@ -2631,7 +2654,11 @@ service cloud.firestore {
             </div>
             <p style={{fontSize:10,color:T.dim,marginTop:8}}>Ex: Gasolina → Transporte + Cartão Nubank</p>
           </div>
-          {txF.type==="expense"&&<div style={{background:txF.dedupCard?T.amberBg+"55":T.muted,borderRadius:10,padding:"11px 13px",border:`1px solid ${txF.dedupCard?'#fcd34d':T.border}`,transition:"all .2s"}}>
+          {txF.type==="expense"&&!txF.dedupCard&&<label style={{display:"flex",alignItems:"center",gap:10,borderRadius:10,padding:"11px 13px",cursor:"pointer",border:`1px solid ${txF.cardGroup?T.indigo:T.border}`,background:txF.cardGroup?T.indigoBg:T.muted,transition:"all .2s"}}>
+            <input type="checkbox" checked={!!txF.cardGroup} onChange={e=>setTxF(f=>({...f,cardGroup:e.target.checked}))} style={{width:15,height:15,accentColor:T.indigo,cursor:"pointer"}}/>
+            <div><div style={{fontSize:12,fontWeight:700,color:T.text}}>💳 Já coberto pelo cartão</div><div style={{fontSize:11,color:T.sub,marginTop:1}}>{txF.cardGroup?"Entra na soma da linha Cartão e aparece na composição dela":"Junta este gasto na linha Cartão, sem mudar o total do mês"}</div></div>
+          </label>}
+          {txF.type==="expense"&&txF.dedupCard&&<div style={{background:txF.dedupCard?T.amberBg+"55":T.muted,borderRadius:10,padding:"11px 13px",border:`1px solid ${txF.dedupCard?'#fcd34d':T.border}`,transition:"all .2s"}}>
             <label style={{display:"flex",alignItems:"center",gap:10,cursor:"pointer",marginBottom:txF.dedupCard?10:0}}>
               <input type="checkbox" checked={!!txF.dedupCard} onChange={e=>setTxF(f=>({...f,dedupCard:e.target.checked,dedupCardAmount:""}))} style={{width:15,height:15,accentColor:T.amber,cursor:"pointer"}}/>
               <div><div style={{fontSize:12,fontWeight:700,color:txF.dedupCard?T.amber:T.text}}>🚫 Já coberto pelo cartão</div><div style={{fontSize:11,color:T.dim,marginTop:1}}>Exclui do total para evitar duplicidade com a fatura</div></div>
@@ -2652,6 +2679,8 @@ service cloud.firestore {
                 <span style={{color:T.dim,fontWeight:400}}> ({fmtBRL(parseFloat(txF.dedupCardAmount))} já no cartão)</span>
               </div>}
               {!txF.dedupCardAmount&&<div style={{marginTop:6,fontSize:11,color:T.amber,fontWeight:600}}>⚡ Valor total excluído dos totais</div>}
+              <div style={{marginTop:10,fontSize:11,color:T.sub}}>Este lançamento usa a regra antiga: o valor fica fora do total.</div>
+              <button type="button" onClick={()=>setTxF(f=>({...f,dedupCard:false,dedupCardAmount:"",cardGroup:true}))} style={{marginTop:6,padding:"8px 12px",borderRadius:8,border:"none",background:T.indigo,color:"#fff",fontSize:12,fontWeight:700,cursor:"pointer"}}>Passar a somar na linha Cartão</button>
             </div>}
           </div>}
           {txF.type==="income"&&<label style={{display:"flex",alignItems:"center",gap:10,borderRadius:9,padding:"11px 13px",cursor:"pointer",border:`1px solid ${txF.recurring?'#a7f3d0':T.border}`,background:txF.recurring?T.greenBg+"66":T.muted,transition:"all .2s"}}>
