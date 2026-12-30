@@ -192,7 +192,7 @@ const GOAL_C={goal:"#4f46e5",travel:"#2563eb",purchase:"#d97706",emergency:"#059
 const goalTxs=(id,txs)=>(txs||[]).filter(t=>t.type==="expense"&&t.goalId===id);
 const goalLinked=(id,txs)=>Math.round(goalTxs(id,txs).filter(isPaid).reduce((a,t)=>a+(+t.amount||0),0)*100)/100;
 const goalSaved=(g,txs)=>Math.round(((+g.saved||0)+goalLinked(g.id,txs))*100)/100;
-// Primeira parcela no mês seguinte à criação da meta, última no mês do prazo. Mês não marcado que já passou é redistribuído nos que restam.
+// Primeira parcela no mês atual, última no mês do prazo. Mês não marcado que já passou é redistribuído nos que restam.
 function goalPlan(g,txs,total){
   if(!(+g.target>0)||!/^\d{4}-\d{2}-\d{2}$/.test(g.deadline||""))return null;
   const cents=Math.round((+g.target-(+total||0))*100),rem=cents/100;
@@ -200,14 +200,13 @@ function goalPlan(g,txs,total){
   const ymd=d=>`${d.getFullYear()}-${String(d.getMonth()+1).padStart(2,"0")}-${String(d.getDate()).padStart(2,"0")}`;
   const now=ymd(new Date()),cur=mOf(now),end=mOf(g.deadline);
   if(g.deadline<now)return{late:true,rem};
-  const created=g.id==null?cur:+g.id>1.5e12?mOf(ymd(new Date(+g.id))):addM(cur,-1);
-  let m=addM(created,1);if(m<cur)m=cur;if(m>end)m=cur;
   const used=new Set(goalTxs(g.id,txs).map(t=>t.goalMonth||mOf(t.date))),months=[];
-  for(;m<=end;m=addM(m,1))if(!used.has(m))months.push(m);
+  for(let m=cur;m<=end;m=addM(m,1))if(!used.has(m))months.push(m);
   if(!months.length)months.push(cur);
   const n=months.length,v=Math.ceil(cents/n),day=+g.deadline.slice(8,10);let left=cents;
-  const items=months.map(mm=>{const c=Math.min(v,left);left-=c;const[y,mo]=mm.split("-").map(Number);
-    return{month:mm,amount:c/100,date:`${mm}-${String(Math.min(day,new Date(y,mo,0).getDate())).padStart(2,"0")}`};}).filter(x=>x.amount>0);
+  const items=months.map(mm=>{const c=Math.min(v,left);left-=c;const[y,mo]=mm.split("-").map(Number),last=new Date(y,mo,0).getDate();
+    let date=`${mm}-${String(Math.min(day,last)).padStart(2,"0")}`;if(date<now)date=`${mm}-${last}`; // dia já passou neste mês: até o último dia
+    return{month:mm,amount:c/100,date};}).filter(x=>x.amount>0);
   return{rem,count:items.length,value:v/100,items};
 }
 const EMOJIS=["💼","💻","📈","💰","🏦","🏠","🚗","🍔","💊","📚","🎮","👕","📱","📦","🔧","🛒","🎁","⚡","✈️","🛡️","💎","🏥","🎓","🍕","☕","🐶","🏊","🌿","🚀","🎨"];
