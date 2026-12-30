@@ -187,18 +187,28 @@ function effMonth(t,payAccs){
 }
 const GOAL_META={goal:"🎯",travel:"✈️",purchase:"🛍️",emergency:"🛡️"};
 const GOAL_C={goal:"#4f46e5",travel:"#2563eb",purchase:"#d97706",emergency:"#059669"};
-// Metas: quanto guardar por mês até o prazo. Conta só meses completos, para o valor fechar até a data; arredonda o centavo para cima.
-function goalPlan(target,saved,deadline){
-  const rem=Math.round(((+target||0)-(+saved||0))*100)/100;
-  if(!(+target>0)||!/^\d{4}-\d{2}-\d{2}$/.test(deadline||""))return null;
-  if(rem<=0)return{done:true};
-  const[y,m,d]=deadline.split("-").map(Number),t=new Date();
-  const days=Math.round((Date.UTC(y,m-1,d)-Date.UTC(t.getFullYear(),t.getMonth(),t.getDate()))/864e5);
-  if(days<0)return{late:true,rem};
-  const lastDay=new Date(y,m,0).getDate();
-  const months=(y-t.getFullYear())*12+(m-1-t.getMonth())-(d<Math.min(t.getDate(),lastDay)?1:0);
-  const count=Math.max(1,months);
-  return{rem,count,value:Math.ceil(Math.round(rem*100)/count)/100};
+// Metas ligadas aos lançamentos: cada mês até o prazo vira um item opcional. Só ao ser marcado ele se torna um gasto real (goalId),
+// e o guardado da meta = valor informado na meta + lançamentos marcados. Assim editar ou excluir o gasto ajusta a meta sozinho.
+const goalTxs=(id,txs)=>(txs||[]).filter(t=>t.type==="expense"&&t.goalId===id);
+const goalLinked=(id,txs)=>Math.round(goalTxs(id,txs).filter(isPaid).reduce((a,t)=>a+(+t.amount||0),0)*100)/100;
+const goalSaved=(g,txs)=>Math.round(((+g.saved||0)+goalLinked(g.id,txs))*100)/100;
+// Primeira parcela no mês seguinte à criação da meta, última no mês do prazo. Mês não marcado que já passou é redistribuído nos que restam.
+function goalPlan(g,txs,total){
+  if(!(+g.target>0)||!/^\d{4}-\d{2}-\d{2}$/.test(g.deadline||""))return null;
+  const cents=Math.round((+g.target-(+total||0))*100),rem=cents/100;
+  if(cents<=0)return{done:true};
+  const ymd=d=>`${d.getFullYear()}-${String(d.getMonth()+1).padStart(2,"0")}-${String(d.getDate()).padStart(2,"0")}`;
+  const now=ymd(new Date()),cur=mOf(now),end=mOf(g.deadline);
+  if(g.deadline<now)return{late:true,rem};
+  const created=g.id==null?cur:+g.id>1.5e12?mOf(ymd(new Date(+g.id))):addM(cur,-1);
+  let m=addM(created,1);if(m<cur)m=cur;if(m>end)m=cur;
+  const used=new Set(goalTxs(g.id,txs).map(t=>t.goalMonth||mOf(t.date))),months=[];
+  for(;m<=end;m=addM(m,1))if(!used.has(m))months.push(m);
+  if(!months.length)months.push(cur);
+  const n=months.length,v=Math.ceil(cents/n),day=+g.deadline.slice(8,10);let left=cents;
+  const items=months.map(mm=>{const c=Math.min(v,left);left-=c;const[y,mo]=mm.split("-").map(Number);
+    return{month:mm,amount:c/100,date:`${mm}-${String(Math.min(day,new Date(y,mo,0).getDate())).padStart(2,"0")}`};}).filter(x=>x.amount>0);
+  return{rem,count:items.length,value:v/100,items};
 }
 const EMOJIS=["💼","💻","📈","💰","🏦","🏠","🚗","🍔","💊","📚","🎮","👕","📱","📦","🔧","🛒","🎁","⚡","✈️","🛡️","💎","🏥","🎓","🍕","☕","🐶","🏊","🌿","🚀","🎨"];
 const PALETTE=["#059669","#4f46e5","#2563eb","#f59e0b","#ef4444","#ec4899","#8b5cf6","#14b8a6","#f97316","#0891b2","#84cc16","#7c3aed","#64748b","#e11d48","#0ea5e9","#d97706"];
@@ -1117,7 +1127,38 @@ service cloud.firestore {
   const pendList=[...state.transactions.filter(t=>effMonth(t,payAccs)===month),...(month>=mNow()?projs:[])].filter(t=>(t.type==="expense"||t.type==="income")&&!isCard(payById(t.payAccId))&&(t.isProj||!isPaid(t)));
   const pendExp=pendList.filter(t=>t.type==="expense").reduce((a,t)=>a+effAmount(t),0);
   const pendInc=pendList.filter(t=>t.type==="income").reduce((a,t)=>a+t.amount,0);
-  const togPaid=t=>upd({transactions:state.transactions.map(x=>x.id===t.id?{...x,paid:!isPaid(t)}:x)});
+  // ── Metas nos lançamentos ──
+  const goalAcc=g=>{const last=goalTxs(g.id,state.transactions).filter(t=>payById(t.payAccId)).slice(-1)[0];return last?last.payAccId:(accounts[0]?.id||"");};
+  const goalCat=()=>(expCats.find(c=>/meta|poupan/i.test(c.name))||expCats.find(c=>/outr/i.test(c.name))||expCats[0])?.id||"";
+  const goalOpts=(state.goals||[]).flatMap(g=>{const p=goalPlan(g,state.transactions,goalSaved(g,state.transactions));const it=p&&p.items&&p.items.find(x=>x.month===month);return it?[{g,...it,catId:goalCat(),payAccId:goalAcc(g)}]:[];})
+    .filter(o=>(catF==="all"||o.catId===catF)&&(payF==="all"||o.payAccId===payF)&&(!q.trim()||("meta "+o.g.name).toLowerCase().includes(q.trim().toLowerCase())));
+  const markGoal=o=>{
+    const has=id=>state.transactions.some(t=>t.id===id);let id=`goal_${o.g.id}_${o.month}`,k=2;while(has(id))id=`goal_${o.g.id}_${o.month}_${k++}`;
+    upd({transactions:[...state.transactions,{id,goalId:o.g.id,goalMonth:o.month,desc:"Meta: "+o.g.name,amount:o.amount,type:"expense",date:mOf(today())===o.month?today():o.date,catId:o.catId,payAccId:o.payAccId,paid:true,recurring:false,dedupCard:false,dedupCardAmount:null}]});
+    notify(`🎯 ${fmtBRL(o.amount)} guardado na meta "${o.g.name}"`);
+  };
+  const togPaid=t=>{
+    const g=t.goalId!=null&&isPaid(t)&&(state.goals||[]).find(x=>x.id===t.goalId);
+    if(g){ // desmarcar: deixa de ser gasto e sai do guardado da meta
+      if((t.goalMonth||mOf(t.date))<mNow()&&!window.confirm("Este mês já passou. Ao desmarcar, o gasto é removido e o valor volta a faltar na meta, dividido nos próximos meses. Continuar?"))return;
+      upd({transactions:state.transactions.filter(x=>x.id!==t.id)});notify(`Valor retirado da meta "${g.name}"`,T.amber);return;
+    }
+    upd({transactions:state.transactions.map(x=>x.id===t.id?{...x,paid:!isPaid(t)}:x)});
+  };
+  const goalOptList=()=>goalOpts.length===0?null:<div style={{marginBottom:14}}>
+    <div style={{padding:"4px 4px 6px",fontSize:12,fontWeight:700,color:T.sub}}>🎯 Metas do mês · opcional <span style={{fontWeight:500,color:T.dim}}>— só vira gasto quando você marcar</span></div>
+    <div style={{background:T.white,borderRadius:12,border:`1px dashed ${T.faint}`,overflow:"hidden"}}>
+      {goalOpts.map(o=><div key={o.g.id} style={{display:"flex",alignItems:"center",gap:11,padding:"11px 14px",borderBottom:`1px solid ${T.muted}`}}>
+        <div style={{width:38,height:38,borderRadius:"50%",background:(GOAL_C[o.g.type]||T.indigo)+"22",display:"flex",alignItems:"center",justifyContent:"center",fontSize:17,flexShrink:0}}>{GOAL_META[o.g.type]||"🎯"}</div>
+        <div style={{flex:1,minWidth:0}}>
+          <div style={{fontSize:14,fontWeight:600,color:T.sub,overflow:"hidden",textOverflow:"ellipsis",whiteSpace:"nowrap"}}>{o.g.name}</div>
+          <div style={{fontSize:11.5,color:T.dim,marginTop:2}}>{[payById(o.payAccId)?.name||"Sem conta","até "+o.date.slice(8,10)+"/"+o.date.slice(5,7)].join(" · ")}</div>
+        </div>
+        <div style={{fontSize:14.5,fontWeight:700,color:T.dim,whiteSpace:"nowrap"}}>{fmtBRL(o.amount)}</div>
+        <button onClick={()=>markGoal(o)} aria-label={"Marcar como guardado: "+o.g.name} title="Marcar como guardado: vira gasto e soma na meta" style={{width:28,height:28,borderRadius:"50%",border:`2px solid ${T.faint}`,background:"transparent",cursor:"pointer",flexShrink:0,padding:0}}/>
+      </div>)}
+    </div>
+  </div>;
   const openTransfer=t=>{
     const fst=accounts[0]?.id||"",snd=accounts[1]?.id||"";
     setTrF(t?{amount:String(t.amount),date:t.date,fromId:t.fromId,toId:t.toId,desc:t.desc==="Transferência"?"":(t.desc||""),paid:isPaid(t)}:{amount:"",date:today(),fromId:fst,toId:snd,desc:"",paid:true});
@@ -1181,6 +1222,7 @@ service cloud.firestore {
           {t.installments>1&&<Chip color={T.blue} style={{fontSize:10}}>{t.installmentOf}/{t.installments}</Chip>}
           {t.recurring&&<Chip color={T.green} style={{fontSize:10}}>fixa</Chip>}
           {isP&&<Chip color={T.indigo} style={{fontSize:10}}>previsto</Chip>}
+          {t.goalId!=null&&<Chip color={T.indigo} style={{fontSize:10}}>🎯 meta</Chip>}
           {t.extId&&<Chip color={T.slate} style={{fontSize:10}}>🏦 banco</Chip>}
         </div>
       </div>
@@ -1511,10 +1553,12 @@ service cloud.firestore {
   };
 
   const openNewGoal=()=>{setGoalF(blankGoal);setGoalMod("new");};
-  const openEditGoal=g=>{setGoalF({name:g.name,target:String(g.target),saved:String(g.saved),type:g.type,deadline:g.deadline||"",notes:g.notes||""});setGoalMod(g);};
-  const saveGoal=()=>{if(!goalF.name.trim()||!goalF.target)return;const g={...goalF,target:parseFloat(goalF.target),saved:parseFloat(goalF.saved||0)};if(goalMod!=="new")upd({goals:state.goals.map(x=>x.id===goalMod.id?{...x,...g}:x)});else upd({goals:[...state.goals,{id:Date.now(),...g,checklist:[]}]});setGoalMod(false);};
+  const openEditGoal=g=>{setGoalF({name:g.name,target:String(g.target),saved:String(goalSaved(g,state.transactions)),type:g.type,deadline:g.deadline||"",notes:g.notes||""});setGoalMod(g);};
+  const saveGoal=()=>{if(!goalF.name.trim()||!goalF.target)return;const g={...goalF,target:parseFloat(goalF.target),saved:parseFloat(goalF.saved||0)};
+    if(goalMod!=="new"){const lk=goalLinked(goalMod.id,state.transactions);if(g.saved<lk-0.005){notify(`⚠️ Esta meta já tem ${fmtBRL(lk)} marcados em Lançamentos. Para diminuir, desmarque lá.`,T.amber,6000);return;}g.saved=Math.round((g.saved-lk)*100)/100;}
+    if(goalMod!=="new")upd({goals:state.goals.map(x=>x.id===goalMod.id?{...x,...g}:x)});else upd({goals:[...state.goals,{id:Date.now(),...g,checklist:[]}]});setGoalMod(false);};
   const updGoal=g=>{upd({goals:state.goals.map(x=>x.id===g.id?g:x)});setChkGoal(g);};
-  const doDep=()=>{const v=parseFloat(depVal);if(!v||v<=0)return;upd({goals:state.goals.map(g=>g.id===depMod.id?{...g,saved:Math.min(g.saved+v,g.target)}:g)});setDepMod(null);setDepVal("");};
+  const doDep=()=>{const v=parseFloat(depVal);if(!v||v<=0)return;upd({goals:state.goals.map(g=>g.id===depMod.id?{...g,saved:Math.max(+g.saved||0,Math.min((+g.saved||0)+v,Math.round((g.target-goalLinked(g.id,state.transactions))*100)/100))}:g)});setDepMod(null);setDepVal("");};
 
   const saveBill=()=>{if(!billF.name.trim()||!billF.amount)return;const b={...billF,amount:parseFloat(billF.amount),dueDay:parseInt(billF.dueDay)||10};if(editBillId)upd({bills:bills.map(x=>x.id===editBillId?{...x,...b}:x)});else upd({bills:[...bills,{id:Date.now(),...b}]});setBillF(blankBill);setEditBillId(null);setBillMod(false);};
   const editBill=b=>{setBillF({name:b.name,amount:String(b.amount),category:b.category,dueDay:b.dueDay});setEditBillId(b.id);setBillMod(true);};
@@ -1832,7 +1876,8 @@ service cloud.firestore {
 
             {isFut&&<div style={{background:T.indigoBg,border:"1px solid #c7d2fe",borderRadius:10,padding:"8px 14px",marginBottom:14,fontSize:12,color:T.indigo}}>🔮 Itens tracejados são projeções automáticas</div>}
 
-            {txList(filteredTx)}
+            {goalOptList()}
+            {(filteredTx.length>0||goalOpts.length===0)&&txList(filteredTx)}
           </div>
         )}
 
@@ -1953,8 +1998,8 @@ service cloud.firestore {
             <div style={{display:"grid",gridTemplateColumns:"repeat(auto-fill,minmax(300px,1fr))",gap:14}}>
               {state.goals.length===0&&<div style={{textAlign:"center",padding:56,color:T.dim,gridColumn:"1/-1"}}>Nenhuma meta ainda. 🎯</div>}
               {state.goals.map(g=>{
-                const pct=g.target>0?Math.min(g.saved/g.target*100,100):0,rem=g.target-g.saved,gc=GOAL_C[g.type]||T.indigo;
-                const plan=goalPlan(g.target,g.saved,g.deadline);let dL=null;if(g.deadline){const diff=new Date(g.deadline)-new Date();dL=Math.ceil(diff/86400000);}
+                const gSaved=goalSaved(g,state.transactions),pct=g.target>0?Math.min(gSaved/g.target*100,100):0,rem=Math.max(0,g.target-gSaved),gc=GOAL_C[g.type]||T.indigo;
+                const plan=goalPlan(g,state.transactions,gSaved);let dL=null;if(g.deadline){const diff=new Date(g.deadline)-new Date();dL=Math.ceil(diff/86400000);}
                 const cl=g.checklist||[],done=cl.filter(i=>i.status!=="open").length,clPaid=cl.filter(i=>i.status==="paid").reduce((a,i)=>a+(i.amount||0),0);
                 return<Card key={g.id} style={{border:`1px solid ${T.border}`,transition:"box-shadow .2s"}} onMouseEnter={e=>e.currentTarget.style.boxShadow="0 4px 16px rgba(0,0,0,.08)"} onMouseLeave={e=>e.currentTarget.style.boxShadow="0 1px 3px rgba(0,0,0,.04)"}>
                   <div style={{display:"flex",alignItems:"flex-start",gap:10,marginBottom:14}}>
@@ -1971,7 +2016,7 @@ service cloud.firestore {
                   <div style={{display:"flex",justifyContent:"flex-end",fontSize:11,color:gc,fontWeight:700,marginBottom:3}}>{pct.toFixed(0)}%</div>
                   <Bar pct={pct} color={gc} h={8}/>
                   <div style={{display:"flex",justifyContent:"space-between",fontSize:12,margin:"8px 0 4px"}}>
-                    <span><span style={{color:gc,fontWeight:700}}>{fmtBRL(g.saved)}</span> <span style={{color:T.dim}}>guardado</span></span>
+                    <span><span style={{color:gc,fontWeight:700}}>{fmtBRL(gSaved)}</span> <span style={{color:T.dim}}>guardado</span></span>
                     <span style={{color:T.dim}}>Meta: {fmtBRL(g.target)}</span>
                   </div>
                   <div style={{fontSize:11,color:T.dim,marginBottom:12}}>Falta: <span style={{color:T.amber,fontWeight:700}}>{fmtBRL(rem)}</span>{plan&&plan.value>0&&<span> · <span style={{color:T.text,fontWeight:600}}>{fmtBRL(plan.value)}/mês</span> para bater ({plan.count}x)</span>}</div>
@@ -2503,12 +2548,12 @@ service cloud.firestore {
           </div>
           <div><Label>Prazo</Label><Inp type="date" value={goalF.deadline} onChange={e=>setGoalF(f=>({...f,deadline:e.target.value}))}/></div>
           <div><Label>Quanto guardar por mês</Label>
-            {(()=>{const p=goalPlan(goalF.target,goalF.saved,goalF.deadline);
+            {(()=>{const p=goalPlan({id:goalMod==="new"?null:goalMod.id,target:goalF.target,deadline:goalF.deadline},state.transactions,goalF.saved);
               const box=(bg,c,x)=><div aria-live="polite" style={{background:bg,color:c,borderRadius:9,padding:"10px 12px",fontSize:12.5,lineHeight:1.5}}>{x}</div>;
               if(!p)return box(T.muted,T.sub,"Informe o valor total e o prazo para calcular quanto guardar.");
               if(p.done)return box(T.greenBg,T.green,"Você já guardou o valor desta meta.");
               if(p.late)return box(T.redBg,T.red,`O prazo já passou e ainda faltam ${fmtBRL(p.rem)}. Escolha uma nova data.`);
-              return box(T.greenBg,T.text,<>Guarde <b style={{fontSize:16,color:T.green}}>{fmtBRL(p.value)}</b> por mês<div style={{fontSize:11.5,color:T.sub}}>Faltam {fmtBRL(p.rem)} em {p.count} {p.count===1?"mês":"meses"}.</div></>);
+              return box(T.greenBg,T.text,<>Guarde <b style={{fontSize:16,color:T.green}}>{fmtBRL(p.value)}</b> por mês<div style={{fontSize:11.5,color:T.sub}}>Faltam {fmtBRL(p.rem)} em {p.count} {p.count===1?"mês":"meses"}. Aparece em Lançamentos como opcional.</div></>);
             })()}
           </div>
           <div><Label>Anotações</Label><textarea value={goalF.notes} onChange={e=>setGoalF(f=>({...f,notes:e.target.value}))} rows={3} style={{...inp,resize:"vertical"}}/></div>
@@ -2517,7 +2562,7 @@ service cloud.firestore {
       </Modal>}
 
       {depMod&&<Modal title={`Depositar — ${depMod.name}`} onClose={()=>setDepMod(null)}>
-        <p style={{fontSize:12,color:T.dim,marginBottom:12}}>Guardado: {fmtBRL(depMod.saved)} / {fmtBRL(depMod.target)}</p>
+        <p style={{fontSize:12,color:T.dim,marginBottom:12}}>Guardado: {fmtBRL(goalSaved(depMod,state.transactions))} / {fmtBRL(depMod.target)}</p>
         <Inp type="number" value={depVal} onChange={e=>setDepVal(e.target.value)} placeholder="Valor" autoFocus/>
         <div style={{display:"flex",gap:8,marginTop:16}}><Btn onClick={doDep} color={T.green} style={{flex:1,padding:10}}>Confirmar</Btn><Btn variant="ghost" onClick={()=>setDepMod(null)} style={{padding:"10px 16px"}}>Cancelar</Btn></div>
       </Modal>}
