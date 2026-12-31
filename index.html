@@ -684,9 +684,12 @@ function entendeFala(texto,{accs=[],cats=[],txs=[],hoje}){
 // Conversa por voz: ouve a frase, pergunta só o que faltou, mostra o resumo e lança sozinho.
 const VOZ_PERG={amount:"Qual foi o valor?",desc:"O que você comprou, e onde?",card:"Foi no cartão?"};
 const VOZ_SEG=5;
+// iPhone/iPad: o reconhecimento de voz do Safari liga o microfone e pode nunca responder (trava, sobretudo pelo ícone
+// da tela de início). Neles o app nunca o aciona: usa o ditado do teclado e envia a frase sozinho quando a pessoa para de falar.
+const EH_IOS=/iPad|iPhone|iPod/.test(navigator.userAgent)||(/Macintosh/.test(navigator.userAgent)&&navigator.maxTouchPoints>1);
 function VozLancamento(props){
   const pr=useRef(props);pr.current=props;
-  const SR=window.SpeechRecognition||window.webkitSpeechRecognition;
+  const SR=EH_IOS?null:window.SpeechRecognition||window.webkitSpeechRecognition;
   const[st,setSt]=useState("idle"); // idle | ouvindo | falando | resumo | feito
   const[ouvido,setOuvido]=useState("");
   const[falta,setFalta]=useState(null);
@@ -696,11 +699,12 @@ function VozLancamento(props){
   const[txt,setTxt]=useState("");
   const[auto,setAuto]=useState(()=>lsGet("fc_vozAuto")!=="0");
   const ref=useRef({d:null,falta:null,rec:null,tm:[],vivo:true,ids:[]});
-  const R=ref.current;
+  const R=ref.current,campo=useRef(null);
   const later=(f,ms)=>{const t=setTimeout(()=>{if(R.vivo)f();},ms);R.tm.push(t);};
-  const para=()=>{R.tm.forEach(clearTimeout);R.tm=[];const r=R.rec;R.rec=null;if(r){r.onresult=r.onend=r.onerror=null;try{r.abort();}catch{}}try{window.speechSynthesis?.cancel();}catch{}};
+  const para=()=>{R.tm.forEach(clearTimeout);R.tm=[];clearTimeout(R.ditT);const r=R.rec;R.rec=null;if(r){r.onresult=r.onend=r.onerror=null;try{r.abort();}catch{}}if(!EH_IOS)try{window.speechSynthesis?.cancel();}catch{}};
   // fala em voz alta e só depois segue (com limite de tempo, pois alguns navegadores não avisam o fim)
   const fala=(t,depois)=>{
+    if(EH_IOS)return; // voz do app e ditado disputam o áudio no iPhone; lá a pergunta aparece só escrita
     let ok=false;const fim=()=>{if(ok||!R.vivo)return;ok=true;depois&&depois();};
     try{
       if(!window.speechSynthesis)throw 0;
@@ -710,6 +714,7 @@ function VozLancamento(props){
     }catch{later(fim,50);}
   };
   const ouve=()=>{
+    if(EH_IOS){setErr("");setSt("idle");campo.current?.focus();return;}
     if(R.rec)return;
     setErr("");setOuvido("");
     if(!SR){setSt("idle");setErr("Este navegador não tem reconhecimento de voz. Escreva a frase abaixo ou use o microfone do teclado.");return;}
@@ -722,6 +727,13 @@ function VozLancamento(props){
     };
     rec.onend=()=>{if(R.rec!==rec)return;R.rec=null;if(!R.vivo)return;const t=(fim+parc).trim();if(t&&!falhou)entende(t);else{setSt("idle");if(!falhou)setErr("Não ouvi nada. Toque no microfone e fale de novo.");}};
     try{R.rec=rec;rec.start();setSt("ouvindo");}catch{R.rec=null;setSt("idle");setErr("Toque no microfone para falar.");}
+  };
+  const envia=t=>{t=t.trim();if(!t)return;para();R.ditou=false;setTxt("");if(EH_IOS)campo.current?.blur();entende(t);};
+  // ditado entra em blocos (várias letras de uma vez); digitação comum não envia sozinha
+  const digita=v=>{
+    if(v.length-txt.length>2)R.ditou=true;if(!v)R.ditou=false;
+    setTxt(v);clearTimeout(R.ditT);
+    if(EH_IOS&&R.ditou&&v.trim().length>1)R.ditT=setTimeout(()=>{if(R.vivo&&R.ditou)envia(v);},2200);
   };
   const entende=t=>{
     setOuvido(t);setErr("");
@@ -747,6 +759,7 @@ function VozLancamento(props){
     R.d=n;setD(n);
     const f=n.amount==null?"amount":!n.desc?"desc":n.type==="expense"&&n.card==null?"card":null;
     const rep=f&&f===R.falta;R.falta=f;setFalta(f);
+    if(f&&EH_IOS){setSt("idle");setOuvido("");if(rep)setErr("Não entendi. Tente de novo.");return;}
     if(f){setSt("falando");fala((rep?"Não entendi. ":"")+VOZ_PERG[f],()=>ouve());return;}
     const x=pr.current.monta(n);
     setSeg(VOZ_SEG);setSt("resumo");
@@ -757,7 +770,7 @@ function VozLancamento(props){
   const lanca=()=>{if(!R.d||R.ids.length)return;para();R.ids=pr.current.onSave(pr.current.monta(R.d));setSt("feito");fala("Lançado.");};
   const zera=()=>{para();R.d=null;R.falta=null;R.ids=[];setD(null);setFalta(null);setOuvido("");setErr("");setTxt("");};
   const desfaz=()=>{pr.current.onUndo(R.ids);zera();setSt("idle");setErr("Lançamento desfeito.");};
-  React.useEffect(()=>{R.vivo=true;if(auto&&SR)ouve();return()=>{R.vivo=false;para();};},[]);
+  React.useEffect(()=>{R.vivo=true;if(EH_IOS)campo.current?.focus();else if(auto&&SR)ouve();return()=>{R.vivo=false;para();};},[]);
   const x=d&&(st==="resumo"||st==="feito")?props.monta(d):null;
   const lin=x&&[["Valor",fmtBRL(x.amount)+(x.installments>1?` × ${x.installments} parcelas`:"")],["Categoria",(()=>{const c=props.cats.find(c=>c.id===x.catId);return c?`${c.icon} ${c.name}`:"Sem categoria";})()],
     x.type==="expense"&&["Cartão",d.card?"Sim":"Não"],["Conta",(()=>{const a=props.accs.find(a=>a.id===x.payAccId);return a?`${a.icon} ${a.name}`:"Nenhuma";})()],["Data",x.date.split("-").reverse().join("/")],x.paid!=null&&["Situação",x.paid?(x.type==="income"?"Recebido":"Pago"):(x.type==="income"?"A receber":"A pagar")]].filter(Boolean);
@@ -768,11 +781,15 @@ function VozLancamento(props){
         <svg width="30" height="30" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><rect x="9" y="3" width="6" height="11" rx="3"/><path d="M5 11a7 7 0 0014 0M12 18v3"/></svg>
       </button>
       <div aria-live="polite" style={{marginTop:10,fontSize:16,fontWeight:700}}>{falta?VOZ_PERG[falta]:st==="ouvindo"?"Pode falar…":"Toque e fale o lançamento"}</div>
+      {EH_IOS&&<div style={{fontSize:12.5,color:"#C9D3E8",marginTop:4,lineHeight:1.45}}>Quando o teclado abrir, toque no microfone dele e fale. Eu continuo sozinho quando você parar.</div>}
       {falta&&d&&<div style={{fontSize:12.5,color:"#C9D3E8",marginTop:4}}>Já entendi: {[d.desc,d.amount!=null&&fmtBRL(d.amount),d.card!=null&&(d.card?"no cartão":"fora do cartão")].filter(Boolean).join(" · ")||"nada ainda"}</div>}
       <div style={{fontSize:13,color:"#C9D3E8",marginTop:6,minHeight:19,lineHeight:1.45}}>{ouvido?`“${ouvido}”`:!falta&&"Ex.: “Gastei 50 reais no posto com gasolina, no cartão”"}</div>
       {err&&<div role="alert" style={{fontSize:12.5,marginTop:8,background:"rgba(255,255,255,.12)",borderRadius:10,padding:"8px 10px",lineHeight:1.45}}>{err}</div>}
-      <form onSubmit={e=>{e.preventDefault();const t=txt.trim();if(!t)return;para();setTxt("");entende(t);}} style={{display:"flex",gap:8,marginTop:12}}>
-        <input value={txt} onFocus={()=>{if(st==="ouvindo"){para();setSt("idle");}}} onChange={e=>setTxt(e.target.value)} aria-label="Escrever a frase" placeholder="ou escreva a frase aqui" style={{...inp,flex:1,minWidth:0,border:"none"}}/>
+      {falta==="card"&&<div style={{display:"flex",gap:8,justifyContent:"center",marginTop:12}}>
+        {["Sim","Não"].map(r=><button key={r} type="button" onClick={()=>envia(r)} style={{...bt("#fff",T.indigo),minWidth:96}}>{r}</button>)}
+      </div>}
+      <form onSubmit={e=>{e.preventDefault();envia(txt);}} style={{display:"flex",gap:8,marginTop:12}}>
+        <input ref={campo} value={txt} onFocus={()=>{if(st==="ouvindo"){para();setSt("idle");}}} onChange={e=>digita(e.target.value)} aria-label="Escrever a frase" placeholder={EH_IOS?"fale ou escreva":"ou escreva a frase aqui"} style={{...inp,flex:1,minWidth:0,border:"none"}}/>
         <button type="submit" style={bt("rgba(255,255,255,.18)","#fff")}>Enviar</button>
       </form>
       {SR&&<label style={{display:"inline-flex",alignItems:"center",gap:7,marginTop:12,fontSize:12,color:"#C9D3E8",cursor:"pointer"}}><input type="checkbox" checked={auto} onChange={e=>{setAuto(e.target.checked);lsSet("fc_vozAuto",e.target.checked?"1":"0");}} style={{accentColor:T.green}}/>Começar a ouvir assim que abrir</label>}
@@ -790,7 +807,7 @@ function VozLancamento(props){
       :<>
         <div aria-live="polite" style={{fontSize:14,fontWeight:700,color:"#8FE3C4",marginBottom:12}}>✓ Lançado{x.installments>1?` em ${x.installments} parcelas`:""}</div>
         <div style={{display:"flex",gap:8,flexWrap:"wrap"}}>
-          <button onClick={()=>{zera();setSt("idle");ouve();}} style={{...bt("#fff",T.indigo),flex:"1 1 130px"}}>Falar outro</button>
+          <button onClick={()=>{ReactDOM.flushSync(()=>{zera();setSt("idle");});ouve();}} style={{...bt("#fff",T.indigo),flex:"1 1 130px"}}>Falar outro</button>
           <button onClick={desfaz} style={bt("rgba(255,255,255,.18)","#fff")}>Desfazer</button>
           <button onClick={props.onClose} style={bt("rgba(255,255,255,.18)","#fff")}>Fechar</button>
         </div></>}
