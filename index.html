@@ -1126,6 +1126,22 @@ function App(){
       const d=await loadFirebaseByName(name);
       applyLoadedData(d);setFbProfile(name);setCloudMod(false);lsSet("fc_lastProfile",name);
       notify(`☁️ Perfil "${name}" carregado`);
+      setFbBusy(false);return d;
+    }catch(err){notify("❌ "+fbErrMsg(err),T.red,6000);}
+    setFbBusy(false);return null;
+  };
+  // Ao entrar: abre o último perfil deste aparelho. Em aparelho novo, ou se esse perfil estiver vazio,
+  // procura onde estão os lançamentos: abre direto se só houver um perfil com dados, senão mostra a lista.
+  const abrePerfil=async()=>{
+    const last=lsGet("fc_lastProfile"),d=last?await loadProfile(last):null;
+    if(d&&(d.transactions||[]).length)return;
+    const antes=fbProfileRef.current,uid=window.FB.auth.currentUser?.uid;
+    setFbBusy(true);
+    try{
+      const l=await listFirebaseProfiles(),cheios=l.filter(p=>p.txCount>0&&!(d&&p.id===last));
+      if(window.FB.auth.currentUser?.uid!==uid||(!d&&fbProfileRef.current!==antes)||(d&&(fbProfileRef.current!==last||stateRef.current.transactions.length))){setFbBusy(false);return;}
+      if(!d&&cheios.length===1){await loadProfile(cheios[0].id);return;}
+      if(d?cheios.length:l.length){setCloudList(l);setCloudMod(true);notify(d?`O perfil "${last}" está vazio. Seus lançamentos podem estar em outro.`:"Escolha o perfil com os seus lançamentos.",T.blue,6000);}
     }catch(err){notify("❌ "+fbErrMsg(err),T.red,6000);}
     setFbBusy(false);
   };
@@ -1232,7 +1248,7 @@ function App(){
     });
     return()=>un();
   },[]);
-  React.useEffect(()=>{if(authUser&&!loaded){const last=lsGet("fc_lastProfile");if(last)loadProfile(last);}},[authUser]);
+  React.useEffect(()=>{if(authUser&&!loaded)abrePerfil();},[authUser]);
   const doLogin=async()=>{
     const em=lgEmail.trim();if(!em||!lgPass){setLgErr("Preencha e-mail e senha.");return;}
     setLgBusy(true);setLgErr("");
