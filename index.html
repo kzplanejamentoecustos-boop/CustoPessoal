@@ -1078,6 +1078,8 @@ function ChkModal({goal,onClose,onUpdate}){
 // ═══════════════════
 //  APP
 // ═══════════════════
+// chave pública dos avisos (a privada fica só nos Secrets do GitHub)
+const AV_CHAVE="BHLJa-oG4fT4e08_jEspquo5eHj9vCUkBiaCNlaUQDkhM44y9i7axTxLwt3-bbEp4qNbaAVWDg6wpVus_rHdUYY";
 function App(){
   const[state,setState]=useState({...INIT});
   const[loaded,setLoaded]=useState(false);
@@ -1429,6 +1431,7 @@ function App(){
     if(!window.confirm("Sair deste aparelho?"))return;
     clearTimeout(saveTimerRef.current);
     const p=fbProfileRef.current;if(p&&editVerRef.current!==savedVerRef.current){try{await saveCloud(p);}catch{}}
+    if(avLig)await desligaAvisos(); // quem saiu não deve continuar recebendo as contas
     try{await window.FB.signOut(window.FB.auth);}catch{}
     scopeRef.current={uid:null,path:null};setIsPriv(null);setAccessMod(false);setMoreMod(false);setLgMode("in");setLgErr("");setFbProfile("");baseRef.current=null;revRef.current=0;setState({...INIT});setDirty(false);setLoaded(false);
   };
@@ -1453,6 +1456,19 @@ service cloud.firestore {
     // Robô do Open Finance: só a área "banco" de cada perfil
     match /{col}/{perfil}/banco/{d} {
       allow read, write: if col == 'Controle Financeiro Pessoal 01'
+        && request.auth != null
+        && request.auth.uid == '${robo}';
+    }
+    // Avisos de contas: a pessoa grava a lista; o robô só lê e marca o que já enviou
+    match /{col}/{dono}/avisos/{d} {
+      allow read, write: if col == 'FinControl Usuarios'
+        && request.auth != null
+        && request.auth.uid == dono;
+      allow read: if col == 'FinControl Usuarios'
+        && request.auth != null
+        && request.auth.uid == '${robo}';
+      allow write: if col == 'FinControl Usuarios'
+        && d == 'enviado'
         && request.auth != null
         && request.auth.uid == '${robo}';
     }`:""}
@@ -2037,20 +2053,22 @@ service cloud.firestore {
   const mPay=billPay[month]||{};
   // ── A pagar: lê os gastos direto dos lançamentos do mês (nada é copiado) e junta as contas fixas cadastradas na aba ──
   // Compras em cartão de crédito viram uma fatura por cartão; gastos marcados "Já coberto pelo cartão" viram a linha Cartão.
-  const payItems=(()=>{
-    const ex=[...state.transactions.filter(t=>effMonth(t,payAccs)===month),...projs].filter(t=>t.type==="expense"&&!t.isBill&&effAmount(t)>0.004);
+  const payItemsDe=(mes,pj)=>{
+    const mPg=billPay[mes]||{};
+    const ex=[...state.transactions.filter(t=>effMonth(t,payAccs)===mes),...pj].filter(t=>t.type==="expense"&&!t.isBill&&effAmount(t)>0.004);
     const pd=t=>!t.isProj&&isPaid(t),sum=l=>l.reduce((a,t)=>a+effAmount(t),0),td=today(),out=[];
     const onCard=t=>isCard(payById(t.payAccId)),grp=ex.filter(t=>!onCard(t)&&t.cardGroup&&!t.dedupCard);
     ex.filter(t=>!onCard(t)&&!grp.includes(t)).forEach(t=>{const c=catById(t.catId);out.push({k:"t"+t.id,kind:"tx",t,name:t.desc,icon:c?.icon||"📦",color:c?.color,due:t.date,amount:effAmount(t),paidAmt:pd(t)?effAmount(t):0,paid:pd(t),
       sub:[c?.name,payById(t.payAccId)?.name,t.installments>1&&`parcela ${t.installmentOf} de ${t.installments}`,t.isProj&&"previsto"].filter(Boolean).join(" · ")});});
     if(grp.length){const open=grp.filter(t=>!pd(t)),ds=(open.length?open:grp).map(t=>t.date).sort();
       out.push({k:"grp",kind:"grp",items:grp,name:"Cartão",icon:"💳",color:T.indigo,due:open.length?ds[0]:ds[ds.length-1],amount:sum(grp),paidAmt:sum(grp.filter(pd)),paid:!open.length,sub:`soma de ${grp.length} ${grp.length===1?"gasto":"gastos"}: ${grp.map(t=>t.desc).join(", ")}`});}
-    cards.forEach(c=>{const f=faturaOf(c.id,month);if(f.total<=0.004)return;const n=f.items.length;
-      out.push({k:"f"+c.id,kind:"fat",card:c,name:"Fatura "+c.name,icon:c.icon||"💳",color:c.color,due:`${month}-${String(Math.min(c.vencDay||10,28)).padStart(2,"0")}`,amount:f.total,paidAmt:Math.min(f.pago,f.total),paid:f.rest<=0.005,sub:`${n} ${n===1?"compra":"compras"} no cartão`});});
-    const last=new Date(+month.slice(0,4),+month.slice(5,7),0).getDate();
-    bills.forEach(b=>{const p=!!mPay[b.id];out.push({k:"b"+b.id,kind:"bill",b,name:b.name,icon:BILL_ICO[b.category]||"📋",due:`${month}-${String(Math.min(b.dueDay||1,last)).padStart(2,"0")}`,amount:b.amount,paidAmt:p?b.amount:0,paid:p,sub:`${b.category} · conta fixa, fora dos lançamentos`});});
-    return out.map(i=>({...i,late:!i.paid&&i.due<td&&(i.kind!=="bill"||month===mNow())})).sort((a,b)=>a.due.localeCompare(b.due)||b.amount-a.amount);
-  })();
+    cards.forEach(c=>{const f=faturaOf(c.id,mes);if(f.total<=0.004)return;const n=f.items.length;
+      out.push({k:"f"+c.id,kind:"fat",card:c,name:"Fatura "+c.name,icon:c.icon||"💳",color:c.color,due:`${mes}-${String(Math.min(c.vencDay||10,28)).padStart(2,"0")}`,amount:f.total,paidAmt:Math.min(f.pago,f.total),paid:f.rest<=0.005,sub:`${n} ${n===1?"compra":"compras"} no cartão`});});
+    const last=new Date(+mes.slice(0,4),+mes.slice(5,7),0).getDate();
+    bills.forEach(b=>{const p=!!mPg[b.id];out.push({k:"b"+b.id,kind:"bill",b,name:b.name,icon:BILL_ICO[b.category]||"📋",due:`${mes}-${String(Math.min(b.dueDay||1,last)).padStart(2,"0")}`,amount:b.amount,paidAmt:p?b.amount:0,paid:p,sub:`${b.category} · conta fixa, fora dos lançamentos`});});
+    return out.map(i=>({...i,late:!i.paid&&i.due<td&&(i.kind!=="bill"||mes===mNow())})).sort((a,b)=>a.due.localeCompare(b.due)||b.amount-a.amount);
+  };
+  const payItems=payItemsDe(month,projs);
   const paySum={total:payItems.reduce((a,i)=>a+i.amount,0),paid:payItems.reduce((a,i)=>a+i.paidAmt,0),nPaid:payItems.filter(i=>i.paid).length};
   const overdue=payItems.filter(i=>i.late).length;
   const togPay=i=>{
@@ -2060,6 +2078,76 @@ service cloud.firestore {
     else{const ids=new Set(i.items.filter(t=>!t.isProj).map(t=>t.id));upd({transactions:state.transactions.map(x=>ids.has(x.id)?{...x,paid:!i.paid}:x)});}
   };
   const openPay=i=>i.kind==="tx"?openEditTx(i.t):i.kind==="bill"?editBill(i.b):setTab(i.kind==="fat"?7:1);
+  // ── Avisos no celular: o app grava uma lista curta das contas pendentes e o robô (GitHub) manda a notificação ──
+  const avPode="serviceWorker"in navigator&&"PushManager"in window&&"Notification"in window;
+  const[avCfg,setAvCfg]=useState(null);           // {perfil}: de qual perfil saem as contas; null = avisos nunca ligados
+  const[avLig,setAvLig]=useState(false);          // este aparelho recebe
+  const[avBusy,setAvBusy]=useState(false);
+  const[avMsg,setAvMsg]=useState("");
+  const avGravada=useRef("");
+  const avRef=id=>window.FB.doc(window.FB.db,FB_PRIVATE,scopeRef.current.uid,"avisos",id);
+  const avId=()=>{let i=lsGet("fc_avisosId");if(!i){i="ap-"+Date.now().toString(36)+Math.random().toString(36).slice(2,10);lsSet("fc_avisosId",i);}return i;};
+  const avSalva=(id,v)=>fbCall(window.FB.setDoc(avRef(id),{...v,updatedAt:new Date().toISOString()}));
+  const avLista=useMemo(()=>{
+    if(!avCfg&&!avBusy)return"";
+    const td=today(),fim=addM(mNow(),2)+"-31",m0=mNow();
+    return JSON.stringify([0,1,2].flatMap(n=>{const m=addM(m0,n);return payItemsDe(m,getProj(state.transactions,bills,billPay,m,payAccs));})
+      .filter(i=>!i.paid&&i.due>=td&&i.due<=fim).map(i=>({d:i.due,n:String(i.name||"Conta").slice(0,60),v:Math.round((i.amount-i.paidAmt)*100)/100})).slice(0,300));
+  },[state,avCfg,avBusy]);
+  React.useEffect(()=>{
+    let vivo=true;setAvCfg(null);setAvLig(false);setAvMsg("");avGravada.current="";
+    if(!isPriv||!authUser||!fbProfile)return;
+    fbCall(window.FB.getDoc(avRef("contas"))).then(d=>{if(!vivo||!d.exists())return;avGravada.current=d.data().json||"";setAvCfg({perfil:d.data().perfil});}).catch(()=>{});
+    if(avPode&&lsGet("fc_avisos")===authUser.uid&&Notification.permission==="granted")navigator.serviceWorker.getRegistration().then(r=>r?.pushManager.getSubscription()).then(sub=>{
+      if(!vivo||!sub)return;setAvLig(true);
+      if(sub.endpoint!==lsGet("fc_avisosFim"))avSalva(avId(),{json:JSON.stringify(sub)}).then(()=>lsSet("fc_avisosFim",sub.endpoint)).catch(()=>{}); // o endereço do aparelho pode mudar
+    }).catch(()=>{});
+    return()=>{vivo=false;};
+  },[isPriv,authUser,fbProfile]);
+  React.useEffect(()=>{
+    if(!avCfg||avCfg.perfil!==fbProfile||!avLista||avLista===avGravada.current)return;
+    const l=avLista,t=setTimeout(()=>avSalva("contas",{perfil:fbProfile,json:l}).then(()=>{avGravada.current=l;}).catch(()=>{}),2500);
+    return()=>clearTimeout(t);
+  },[avLista,avCfg,fbProfile]);
+  React.useEffect(()=>{
+    if(!("serviceWorker"in navigator))return;
+    if(/[?&]aba=pagar/.test(location.search)){setTab(3);history.replaceState(null,"",location.pathname);}
+    const f=e=>{if(e.data==="abrir-a-pagar"){setMonth(mNow());setTab(3);}};navigator.serviceWorker.addEventListener("message",f);
+    return()=>navigator.serviceWorker.removeEventListener("message",f);
+  },[]);
+  const ligaAvisos=async()=>{
+    const pede=Notification.requestPermission(); // precisa ser o primeiro passo do toque, senão o iPhone ignora
+    setAvBusy(true);setAvMsg("");
+    try{
+      if(await pede!=="granted"){setAvMsg(EH_IOS?"Os avisos estão bloqueados. No iPhone, abra Ajustes → Notificações → FinControl e permita.":"Os avisos estão bloqueados. Libere as notificações deste site nas permissões do navegador.");return;}
+      const reg=await navigator.serviceWorker.register("sw.js");await navigator.serviceWorker.ready;
+      const k=atob(AV_CHAVE.replace(/-/g,"+").replace(/_/g,"/")),sub=await reg.pushManager.getSubscription()||await reg.pushManager.subscribe({userVisibleOnly:true,applicationServerKey:Uint8Array.from(k,c=>c.charCodeAt(0))});
+      await avSalva(avId(),{json:JSON.stringify(sub)});
+      if(!avCfg||avCfg.perfil!==fbProfile){await avSalva("contas",{perfil:fbProfile,json:"[]"});avGravada.current="[]";setAvCfg({perfil:fbProfile});}
+      lsSet("fc_avisosFim",sub.endpoint);lsSet("fc_avisos",authUser.uid);setAvLig(true);
+      reg.showNotification("Avisos ligados",{body:"Você será avisado um dia antes e no dia do vencimento.",icon:"icon-192.png",tag:"ligado"}).catch(()=>{});
+    }catch(e){setAvMsg(/permission-denied/.test(e?.code||"")?"Falta liberar os avisos na regra de segurança do Firebase. Depois, toque de novo.":"Não consegui ligar os avisos. Confira a internet e tente de novo.");console.warn("[avisos]",e);}
+    finally{setAvBusy(false);}
+  };
+  const desligaAvisos=async()=>{
+    setAvBusy(true);setAvMsg("");
+    try{
+      const r=await navigator.serviceWorker.getRegistration(),sub=await r?.pushManager.getSubscription();if(sub)await sub.unsubscribe();
+      lsSet("fc_avisos",null);lsSet("fc_avisosFim",null);setAvLig(false);
+      await avSalva(avId(),{json:""});
+    }catch(e){console.warn("[avisos]",e);}
+    finally{setAvBusy(false);}
+  };
+  const avCard=()=>{
+    if(!isPriv||!fbProfile)return null;
+    const outro=avLig&&avCfg&&avCfg.perfil!==fbProfile,semIcone=!avPode&&EH_IOS&&!navigator.standalone;
+    const txt=avMsg||(outro?`Os avisos usam as contas do perfil "${avCfg.perfil}".`:avLig?"Este aparelho recebe um aviso um dia antes e no dia do vencimento.":avPode?"Receba uma notificação um dia antes e no dia do vencimento.":semIcone?"Para receber avisos no iPhone, abra o app pelo ícone da tela de início.":"Este aparelho não aceita avisos de aplicativos da internet.");
+    return<section aria-label="Avisos de contas" style={{display:"flex",alignItems:"center",gap:11,flexWrap:"wrap",background:T.white,border:`1px solid ${T.border}`,borderRadius:12,padding:"11px 14px",marginBottom:14}}>
+      <span aria-hidden="true" style={{fontSize:20}}>{avLig?"🔔":"🔕"}</span>
+      <div style={{flex:"1 1 190px",minWidth:0}}><div style={{fontSize:14,fontWeight:700}}>{avLig?"Avisos ligados":"Avisos no celular"}</div><div role="status" style={{fontSize:12.5,lineHeight:1.4,color:avMsg?T.red:T.sub}}>{txt}</div></div>
+      {avPode&&(avLig&&!outro?<Btn variant="ghost" onClick={desligaAvisos} disabled={avBusy} style={{padding:"9px 14px",fontSize:12.5,borderRadius:22}}>Desligar</Btn>:<Btn onClick={ligaAvisos} disabled={avBusy} style={{padding:"10px 16px",fontSize:13,borderRadius:22}}>{avBusy?"Ligando…":outro?"Usar este perfil":"Ativar avisos"}</Btn>)}
+    </section>;
+  };
   const newPay=()=>{setTxF({...mkTx("expense"),paid:false});setTxMod("new");};
   const payView=()=>{
     const td=today(),lateL=payItems.filter(i=>i.late),nextL=payItems.filter(i=>!i.paid&&!i.late),paidL=payItems.filter(i=>i.paid);
@@ -2708,6 +2796,7 @@ service cloud.firestore {
               <Btn variant="ghost" onClick={()=>{setBillF(blankBill);setEditBillId(null);setBillMod(true);}} title="Lembrete que se repete todo mês e não entra nos lançamentos" style={{padding:"10px 14px",fontSize:12,borderRadius:22,background:T.white}}>+ Conta fixa</Btn>
               <Btn onClick={newPay} style={{padding:"10px 18px",fontSize:13,borderRadius:22}}>+ Novo gasto a pagar</Btn>
             </div>
+            {avCard()}
             {payItems.length===0?(
               <div style={{textAlign:"center",padding:56,color:T.sub}}>
                 <div style={{fontSize:36,marginBottom:12}}>📅</div>

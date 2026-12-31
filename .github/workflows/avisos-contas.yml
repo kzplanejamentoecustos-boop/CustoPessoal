@@ -1,0 +1,37 @@
+name: Avisos de contas a vencer
+
+on:
+  schedule:
+    # O GitHub atrasa ou pula horários; por isso são várias tentativas. O robô envia só um aviso por dia.
+    - cron: "11 10,11,12,13,15,17,20 * * *"   # 07:11 a 17:11 (horário de Brasília)
+  workflow_dispatch:
+    inputs:
+      teste:
+        description: Enviar só um aviso de teste
+        type: boolean
+        default: true
+
+permissions:
+  contents: read
+
+concurrency:
+  group: avisos-contas
+  cancel-in-progress: false
+
+jobs:
+  avisar:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+      - name: Enviar avisos do dia
+        run: node .github/scripts/avisos.mjs
+        env:
+          TESTE: ${{ inputs.teste }}
+          VAPID_PRIVADA: ${{ secrets.VAPID_PRIVADA }}
+          AVISOS_UID: ${{ secrets.AVISOS_UID }}
+          FB_ROBO_EMAIL: ${{ secrets.FB_ROBO_EMAIL }}
+          FB_ROBO_SENHA: ${{ secrets.FB_ROBO_SENHA }}
