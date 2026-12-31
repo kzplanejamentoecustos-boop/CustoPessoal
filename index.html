@@ -66,6 +66,7 @@ button{-webkit-tap-highlight-color:transparent;touch-action:manipulation}
 @media (max-width:1499px){.fc-bars,.fc-segic{display:none !important}}
 @media (min-width:768px) and (max-width:1239px){.fc-hero{grid-template-columns:1fr 1fr !important}}
 @keyframes fcMic{0%{box-shadow:0 0 0 0 rgba(255,255,255,.45)}100%{box-shadow:0 0 0 18px rgba(255,255,255,0)}}
+.fc-hold{touch-action:none;-webkit-user-select:none;user-select:none;-webkit-touch-callout:none}
 .fc-mic{animation:fcMic 1.2s ease-out infinite}
 @media (prefers-reduced-motion:reduce){.fc-mic{animation:none;outline:3px solid rgba(255,255,255,.5)}}
 @keyframes fcUp{from{transform:translateY(100%)}to{transform:none}}
@@ -684,24 +685,30 @@ function entendeFala(texto,{accs=[],cats=[],txs=[],hoje}){
 // Conversa por voz: ouve a frase, pergunta só o que faltou, mostra o resumo e lança sozinho.
 const VOZ_PERG={amount:"Qual foi o valor?",desc:"O que você comprou, e onde?",card:"Foi no cartão?"};
 const VOZ_SEG=5;
-// iPhone/iPad: o reconhecimento de voz do Safari liga o microfone e pode nunca responder (trava, sobretudo pelo ícone
-// da tela de início). Neles o app nunca o aciona: usa o ditado do teclado e envia a frase sozinho quando a pessoa para de falar.
+// iPhone/iPad: o reconhecimento de voz do Safari pode ligar o microfone e nunca responder (às vezes trava a tela).
+// Antes de cada uso fica uma marca em fc_vozIos; se o app for reaberto com ela, houve travamento e ele passa a usar o ditado do teclado.
 const EH_IOS=/iPad|iPhone|iPod/.test(navigator.userAgent)||(/Macintosh/.test(navigator.userAgent)&&navigator.maxTouchPoints>1);
+const EH_ANDROID=/Android/.test(navigator.userAgent);
 function VozLancamento(props){
   const pr=useRef(props);pr.current=props;
-  const SR=EH_IOS?null:window.SpeechRecognition||window.webkitSpeechRecognition;
-  const[st,setSt]=useState("idle"); // idle | ouvindo | falando | resumo | feito
+  const SR0=window.SpeechRecognition||window.webkitSpeechRecognition;
+  const[ditado,setDitado]=useState(()=>{if(!SR0)return true;if(!EH_IOS)return false;const m=lsGet("fc_vozIos");if(m==="testando")lsSet("fc_vozIos","ditado");return m==="testando"||m==="ditado";});
+  const[st,setSt]=useState("idle"); // idle | abrindo | ouvindo | enviando | falando | resumo | feito
   const[ouvido,setOuvido]=useState("");
   const[falta,setFalta]=useState(null);
   const[d,setD]=useState(null);
   const[seg,setSeg]=useState(VOZ_SEG);
   const[err,setErr]=useState("");
   const[txt,setTxt]=useState("");
-  const[auto,setAuto]=useState(()=>lsGet("fc_vozAuto")!=="0");
+  const[tempo,setTempo]=useState(0);
+  const[arrasta,setArrasta]=useState(0);
   const ref=useRef({d:null,falta:null,rec:null,tm:[],vivo:true,ids:[]});
   const R=ref.current,campo=useRef(null);
   const later=(f,ms)=>{const t=setTimeout(()=>{if(R.vivo)f();},ms);R.tm.push(t);};
-  const para=()=>{R.tm.forEach(clearTimeout);R.tm=[];clearTimeout(R.ditT);const r=R.rec;R.rec=null;if(r){r.onresult=r.onend=r.onerror=null;try{r.abort();}catch{}}if(!EH_IOS)try{window.speechSynthesis?.cancel();}catch{}};
+  // apaga a marca só depois de um tempo com a tela viva; se travar, ela fica
+  const respondeu=()=>{if(EH_IOS)setTimeout(()=>{if(lsGet("fc_vozIos")==="testando"&&!R.rec)lsSet("fc_vozIos",null);},800);};
+  const usaDitado=msg=>{para();if(EH_IOS)lsSet("fc_vozIos","ditado");setDitado(true);setSt("idle");setErr(msg);};
+  const para=()=>{clearInterval(R.rel);R.seg=false;R.tm.forEach(clearTimeout);R.tm=[];clearTimeout(R.ditT);const r=R.rec;R.rec=null;if(r){r.onstart=r.onresult=r.onend=r.onerror=null;try{r.abort();}catch{}respondeu();}if(!EH_IOS)try{window.speechSynthesis?.cancel();}catch{}};
   // fala em voz alta e só depois segue (com limite de tempo, pois alguns navegadores não avisam o fim)
   const fala=(t,depois)=>{
     if(EH_IOS)return; // voz do app e ditado disputam o áudio no iPhone; lá a pergunta aparece só escrita
@@ -713,20 +720,69 @@ function VozLancamento(props){
       u.onend=fim;u.onerror=fim;R.u=u;window.speechSynthesis.speak(u);later(fim,1800+t.length*95);
     }catch{later(fim,50);}
   };
-  const ouve=()=>{
-    if(EH_IOS){setErr("");setSt("idle");campo.current?.focus();return;}
-    if(R.rec)return;
-    setErr("");setOuvido("");
-    if(!SR){setSt("idle");setErr("Este navegador não tem reconhecimento de voz. Escreva a frase abaixo ou use o microfone do teclado.");return;}
-    const rec=new SR();let fim="",parc="",falhou=false;
-    rec.lang="pt-BR";rec.interimResults=true;rec.continuous=false;rec.maxAlternatives=1;
-    rec.onresult=e=>{fim="";parc="";for(let i=0;i<e.results.length;i++){const r=e.results[i];if(r.isFinal)fim+=r[0].transcript+" ";else parc+=r[0].transcript;}setOuvido((fim+parc).trim());};
-    rec.onerror=e=>{
-      if(e.error==="aborted")return;falhou=true;
-      setErr({"not-allowed":"O microfone está bloqueado. Libere o microfone para este site nas permissões do navegador, ou escreva a frase abaixo.","service-not-allowed":"O reconhecimento de voz não está liberado aqui. Escreva a frase abaixo ou use o microfone do teclado.","no-speech":"Não ouvi nada. Toque no microfone e fale de novo.","audio-capture":"Não encontrei um microfone neste aparelho.","network":"O reconhecimento de voz precisa de internet."}[e.error]||"Não consegui ouvir. Tente de novo.");
+  // ── Segurar para falar, soltar para enviar ──
+  const VOZ_ERR={"not-allowed":"O microfone está bloqueado. Libere o microfone para este site nas permissões do navegador, ou escreva a frase abaixo.","audio-capture":"Não encontrei um microfone neste aparelho.","network":"O reconhecimento de voz precisa de internet."};
+  const segura=()=>{
+    if(R.seg||st==="enviando")return;
+    para();setErr("");setOuvido("");setArrasta(0);setTempo(0);
+    R.seg=true;R.t0=Date.now();R.txt="";R.parc="";R.falhou=null;R.comecou=false;
+    setSt("abrindo");if(EH_IOS)lsSet("fc_vozIos","testando");
+    R.rel=setInterval(()=>setTempo(Math.floor((Date.now()-R.t0)/1000)),250);
+    escuta();
+  };
+  const escuta=()=>{
+    const rec=new SR0();R.rec=rec;
+    rec.lang="pt-BR";rec.interimResults=true;rec.maxAlternatives=1;
+    rec.continuous=!EH_IOS&&!EH_ANDROID; // no celular o modo contínuo repete palavras; lá ele reinicia enquanto o botão estiver seguro
+    let fim="";const base=R.txt;
+    rec.onstart=()=>{
+      if(!R.seg&&!R.comecou){para();setSt("idle");setErr("Microfone pronto. Agora segure o botão e fale.");return;} // soltou para responder ao pedido de permissão
+      R.comecou=true;R.semInicio=0;if(R.seg)setSt("ouvindo");
     };
-    rec.onend=()=>{if(R.rec!==rec)return;R.rec=null;if(!R.vivo)return;const t=(fim+parc).trim();if(t&&!falhou)entende(t);else{setSt("idle");if(!falhou)setErr("Não ouvi nada. Toque no microfone e fale de novo.");}};
-    try{R.rec=rec;rec.start();setSt("ouvindo");}catch{R.rec=null;setSt("idle");setErr("Toque no microfone para falar.");}
+    rec.onresult=e=>{fim="";let parc="";for(let i=0;i<e.results.length;i++){const r=e.results[i];if(r.isFinal)fim+=r[0].transcript+" ";else parc+=r[0].transcript;}R.comecou=true;R.txt=base+fim;R.parc=parc;setOuvido((R.txt+parc).trim());};
+    rec.onerror=e=>{if(e.error!=="aborted"&&e.error!=="no-speech")R.falhou=e.error;};
+    rec.onend=()=>{
+      if(R.rec!==rec)return;R.rec=null;if(!R.vivo)return;
+      if(R.falhou){
+        const f=R.falhou;para();
+        if(f==="service-not-allowed"||(EH_IOS&&f!=="not-allowed"&&f!=="network"))usaDitado("Neste aparelho a fala direta não está liberada. Use o microfone do teclado.");
+        else{respondeu();setSt("idle");setErr(VOZ_ERR[f]||"Não consegui ouvir. Tente de novo.");}
+        return;
+      }
+      if(R.parc){R.txt+=R.parc+" ";R.parc="";}
+      if(R.seg){later(()=>{if(R.seg&&!R.rec)escuta();},120);return;}
+      conclui();
+    };
+    try{rec.start();}catch{R.rec=null;para();setSt("idle");setErr("Não consegui abrir o microfone. Tente de novo.");}
+  };
+  const conclui=()=>{
+    const t=(R.txt+R.parc).trim();para();respondeu();
+    if(t)entende(t);else{setSt("idle");setErr("Não ouvi nada. Segure o botão enquanto fala.");}
+  };
+  const solta=cancela=>{
+    if(!R.seg)return;
+    R.seg=false;clearInterval(R.rel);setArrasta(0);
+    const dur=Date.now()-R.t0;
+    if(cancela){para();setOuvido("");setSt("idle");setErr("Áudio cancelado.");return;}
+    if(!R.comecou&&dur>=350){ // ainda não abriu: pedido de permissão na tela ou aparelho sem resposta
+      setSt("idle");
+      if((R.semInicio=(R.semInicio||0)+1)>=3)usaDitado("O microfone não respondeu. Use o microfone do teclado ou escreva a frase.");
+      else setErr("Se apareceu um pedido de permissão, toque em Permitir. Depois segure o botão de novo.");
+      return;
+    }
+    if(dur<350){para();setSt("idle");setErr("Segure o botão enquanto fala e solte para enviar.");return;}
+    setSt("enviando");
+    // um instante a mais para não cortar a última palavra; se não vier resposta, segue com o que já ouviu
+    later(()=>{if(R.rec)try{R.rec.stop();}catch{}else conclui();},250);
+    later(()=>{if((R.txt+R.parc).trim())conclui();else if(EH_IOS)usaDitado("O microfone do iPhone não respondeu. Use o microfone do teclado.");else conclui();},2800);
+  };
+  const abreTeclado=()=>{setErr("");setSt("idle");campo.current?.focus();};
+  const botao=ditado?{onClick:abreTeclado}:{
+    onPointerDown:e=>{if(e.button)return;e.preventDefault();try{e.currentTarget.setPointerCapture(e.pointerId);}catch{}R.x0=e.clientX;document.activeElement?.blur?.();segura();},
+    onPointerMove:e=>{if(!R.seg)return;const dx=Math.min(0,e.clientX-R.x0);setArrasta(dx);if(dx<-90)solta(true);},
+    onPointerUp:()=>solta(false),onPointerCancel:()=>solta(true),onContextMenu:e=>e.preventDefault(),
+    onKeyDown:e=>{if(e.key===" "||e.key==="Enter"){e.preventDefault();if(!e.repeat)segura();}else if(e.key==="Escape"&&R.seg){e.stopPropagation();solta(true);}},
+    onKeyUp:e=>{if(e.key===" "||e.key==="Enter"){e.preventDefault();solta(false);}},onBlur:()=>solta(true),
   };
   const envia=t=>{t=t.trim();if(!t)return;para();R.ditou=false;setTxt("");if(EH_IOS)campo.current?.blur();entende(t);};
   // ditado entra em blocos (várias letras de uma vez); digitação comum não envia sozinha
@@ -760,7 +816,7 @@ function VozLancamento(props){
     const f=n.amount==null?"amount":!n.desc?"desc":n.type==="expense"&&n.card==null?"card":null;
     const rep=f&&f===R.falta;R.falta=f;setFalta(f);
     if(f&&EH_IOS){setSt("idle");setOuvido("");if(rep)setErr("Não entendi. Tente de novo.");return;}
-    if(f){setSt("falando");fala((rep?"Não entendi. ":"")+VOZ_PERG[f],()=>ouve());return;}
+    if(f){setSt("falando");fala((rep?"Não entendi. ":"")+VOZ_PERG[f],()=>setSt(s=>s==="falando"?"idle":s));return;}
     const x=pr.current.monta(n);
     setSeg(VOZ_SEG);setSt("resumo");
     fala(`${x.desc}, ${x.type==="income"?"receita de ":""}${valorFalado(x.amount)}${x.installments>1?` em ${x.installments} vezes`:""}${x.type==="income"?"":n.card?", no cartão":""}.`);
@@ -770,18 +826,24 @@ function VozLancamento(props){
   const lanca=()=>{if(!R.d||R.ids.length)return;para();R.ids=pr.current.onSave(pr.current.monta(R.d));setSt("feito");fala("Lançado.");};
   const zera=()=>{para();R.d=null;R.falta=null;R.ids=[];setD(null);setFalta(null);setOuvido("");setErr("");setTxt("");};
   const desfaz=()=>{pr.current.onUndo(R.ids);zera();setSt("idle");setErr("Lançamento desfeito.");};
-  React.useEffect(()=>{R.vivo=true;if(EH_IOS)campo.current?.focus();else if(auto&&SR)ouve();return()=>{R.vivo=false;para();};},[]);
+  React.useEffect(()=>{R.vivo=true;if(ditado&&EH_IOS)campo.current?.focus();
+    const some=()=>{if(document.visibilityState==="hidden")solta(true);};document.addEventListener("visibilitychange",some);
+    return()=>{document.removeEventListener("visibilitychange",some);R.vivo=false;para();};},[]);
   const x=d&&(st==="resumo"||st==="feito")?props.monta(d):null;
   const lin=x&&[["Valor",fmtBRL(x.amount)+(x.installments>1?` × ${x.installments} parcelas`:"")],["Categoria",(()=>{const c=props.cats.find(c=>c.id===x.catId);return c?`${c.icon} ${c.name}`:"Sem categoria";})()],
     x.type==="expense"&&["Cartão",d.card?"Sim":"Não"],["Conta",(()=>{const a=props.accs.find(a=>a.id===x.payAccId);return a?`${a.icon} ${a.name}`:"Nenhuma";})()],["Data",x.date.split("-").reverse().join("/")],x.paid!=null&&["Situação",x.paid?(x.type==="income"?"Recebido":"Pago"):(x.type==="income"?"A receber":"A pagar")]].filter(Boolean);
+  const gravando=st==="abrindo"||st==="ouvindo";
   const bt=(bg,c)=>({border:"none",borderRadius:12,padding:"11px 14px",fontSize:13,fontWeight:700,cursor:"pointer",background:bg,color:c});
   return<div style={{background:T.indigo,color:"#fff",borderRadius:18,padding:16,marginBottom:16}}>
     {!x&&<div style={{textAlign:"center"}}>
-      <button onClick={()=>{if(st==="ouvindo"){try{R.rec?.stop();}catch{}}else{para();ouve();}}} aria-label={st==="ouvindo"?"Parar de ouvir":"Falar lançamento"} className={st==="ouvindo"?"fc-mic":""} style={{width:72,height:72,borderRadius:"50%",border:"none",background:st==="ouvindo"?T.red:"#fff",color:st==="ouvindo"?"#fff":T.indigo,cursor:"pointer",display:"inline-flex",alignItems:"center",justifyContent:"center"}}>
+      <div style={{display:"flex",alignItems:"center",justifyContent:"center",minHeight:104,position:"relative"}}>
+      {gravando&&<div aria-hidden="true" style={{position:"absolute",left:0,display:"flex",flexDirection:"column",alignItems:"flex-start",gap:4,fontSize:12.5,color:"#C9D3E8",opacity:Math.max(.25,1+arrasta/110)}}><span style={{fontSize:16,fontWeight:700,color:"#fff"}}><span style={{color:"#FF8A80"}}>●</span> {Math.floor(tempo/60)}:{String(tempo%60).padStart(2,"0")}</span><span>‹ arraste para<br/>cancelar</span></div>}
+      <button type="button" {...botao} disabled={st==="enviando"} aria-label={ditado?"Falar pelo teclado":"Segure para falar"} className={"fc-hold"+(st==="ouvindo"?" fc-mic":"")} style={{width:88,height:88,borderRadius:"50%",border:"none",background:gravando?T.red:"#25A366",color:"#fff",cursor:"pointer",display:"inline-flex",alignItems:"center",justifyContent:"center",transform:`translateX(${arrasta}px) scale(${gravando?1.12:1})`,transition:arrasta?"none":"transform .15s ease-out, background .15s",opacity:st==="enviando"?.6:1}}>
         <svg width="30" height="30" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><rect x="9" y="3" width="6" height="11" rx="3"/><path d="M5 11a7 7 0 0014 0M12 18v3"/></svg>
-      </button>
-      <div aria-live="polite" style={{marginTop:10,fontSize:16,fontWeight:700}}>{falta?VOZ_PERG[falta]:st==="ouvindo"?"Pode falar…":"Toque e fale o lançamento"}</div>
-      {EH_IOS&&<div style={{fontSize:12.5,color:"#C9D3E8",marginTop:4,lineHeight:1.45}}>Quando o teclado abrir, toque no microfone dele e fale. Eu continuo sozinho quando você parar.</div>}
+      </button></div>
+      <div aria-live="polite" style={{marginTop:10,fontSize:16,fontWeight:700}}>{falta?VOZ_PERG[falta]:gravando?(st==="ouvindo"?"Pode falar… solte para enviar":"Abrindo o microfone…"):st==="enviando"?"Entendendo…":ditado?"Toque e fale o lançamento":"Segure para falar"}</div>
+      {falta&&!ditado&&<div style={{fontSize:12.5,color:"#C9D3E8",marginTop:4}}>{gravando?"Solte para enviar":st==="enviando"?"Entendendo…":"Segure o botão para responder"}</div>}
+      {ditado&&EH_IOS&&<div style={{fontSize:12.5,color:"#C9D3E8",marginTop:4,lineHeight:1.45}}>Quando o teclado abrir, toque no microfone dele e fale. Eu continuo sozinho quando você parar.</div>}
       {falta&&d&&<div style={{fontSize:12.5,color:"#C9D3E8",marginTop:4}}>Já entendi: {[d.desc,d.amount!=null&&fmtBRL(d.amount),d.card!=null&&(d.card?"no cartão":"fora do cartão")].filter(Boolean).join(" · ")||"nada ainda"}</div>}
       <div style={{fontSize:13,color:"#C9D3E8",marginTop:6,minHeight:19,lineHeight:1.45}}>{ouvido?`“${ouvido}”`:!falta&&"Ex.: “Gastei 50 reais no posto com gasolina, no cartão”"}</div>
       {err&&<div role="alert" style={{fontSize:12.5,marginTop:8,background:"rgba(255,255,255,.12)",borderRadius:10,padding:"8px 10px",lineHeight:1.45}}>{err}</div>}
@@ -789,10 +851,10 @@ function VozLancamento(props){
         {["Sim","Não"].map(r=><button key={r} type="button" onClick={()=>envia(r)} style={{...bt("#fff",T.indigo),minWidth:96}}>{r}</button>)}
       </div>}
       <form onSubmit={e=>{e.preventDefault();envia(txt);}} style={{display:"flex",gap:8,marginTop:12}}>
-        <input ref={campo} value={txt} onFocus={()=>{if(st==="ouvindo"){para();setSt("idle");}}} onChange={e=>digita(e.target.value)} aria-label="Escrever a frase" placeholder={EH_IOS?"fale ou escreva":"ou escreva a frase aqui"} style={{...inp,flex:1,minWidth:0,border:"none"}}/>
+        <input ref={campo} value={txt} onFocus={()=>{if(R.rec||st==="falando"){para();setSt("idle");}}} onChange={e=>digita(e.target.value)} aria-label="Escrever a frase" placeholder={ditado?"fale ou escreva":"ou escreva a frase aqui"} style={{...inp,flex:1,minWidth:0,border:"none"}}/>
         <button type="submit" style={bt("rgba(255,255,255,.18)","#fff")}>Enviar</button>
       </form>
-      {SR&&<label style={{display:"inline-flex",alignItems:"center",gap:7,marginTop:12,fontSize:12,color:"#C9D3E8",cursor:"pointer"}}><input type="checkbox" checked={auto} onChange={e=>{setAuto(e.target.checked);lsSet("fc_vozAuto",e.target.checked?"1":"0");}} style={{accentColor:T.green}}/>Começar a ouvir assim que abrir</label>}
+      {ditado&&EH_IOS&&SR0&&<button type="button" onClick={()=>{lsSet("fc_vozIos",null);R.semInicio=0;setErr("");setDitado(false);}} style={{border:"none",background:"none",color:"#C9D3E8",fontSize:12,textDecoration:"underline",cursor:"pointer",padding:"10px 6px 0"}}>Tentar de novo o botão de segurar</button>}
     </div>}
     {x&&<div>
       <div style={{display:"flex",justifyContent:"space-between",gap:10,alignItems:"baseline"}}><div style={{fontSize:18,fontWeight:700,minWidth:0,overflowWrap:"anywhere"}}>{x.desc}</div><span style={{fontSize:12,fontWeight:700,borderRadius:8,padding:"3px 9px",background:x.type==="income"?T.green:T.red,flexShrink:0}}>{x.type==="income"?"Receita":"Gasto"}</span></div>
@@ -807,7 +869,7 @@ function VozLancamento(props){
       :<>
         <div aria-live="polite" style={{fontSize:14,fontWeight:700,color:"#8FE3C4",marginBottom:12}}>✓ Lançado{x.installments>1?` em ${x.installments} parcelas`:""}</div>
         <div style={{display:"flex",gap:8,flexWrap:"wrap"}}>
-          <button onClick={()=>{ReactDOM.flushSync(()=>{zera();setSt("idle");});ouve();}} style={{...bt("#fff",T.indigo),flex:"1 1 130px"}}>Falar outro</button>
+          <button onClick={()=>{ReactDOM.flushSync(()=>{zera();setSt("idle");});if(ditado)abreTeclado();}} style={{...bt("#fff",T.indigo),flex:"1 1 130px"}}>Falar outro</button>
           <button onClick={desfaz} style={bt("rgba(255,255,255,.18)","#fff")}>Desfazer</button>
           <button onClick={props.onClose} style={bt("rgba(255,255,255,.18)","#fff")}>Fechar</button>
         </div></>}
