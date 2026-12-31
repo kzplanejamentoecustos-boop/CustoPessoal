@@ -65,6 +65,9 @@ button{-webkit-tap-highlight-color:transparent;touch-action:manipulation}
 /* topo de Lançamentos em telas médias: sem mini gráficos; cartões 2x2 quando estreito */
 @media (max-width:1499px){.fc-bars,.fc-segic{display:none !important}}
 @media (min-width:768px) and (max-width:1239px){.fc-hero{grid-template-columns:1fr 1fr !important}}
+@keyframes fcMic{0%{box-shadow:0 0 0 0 rgba(255,255,255,.45)}100%{box-shadow:0 0 0 18px rgba(255,255,255,0)}}
+.fc-mic{animation:fcMic 1.2s ease-out infinite}
+@media (prefers-reduced-motion:reduce){.fc-mic{animation:none;outline:3px solid rgba(255,255,255,.5)}}
 @keyframes fcUp{from{transform:translateY(100%)}to{transform:none}}
 @keyframes fcFade{from{opacity:0}to{opacity:1}}
 </style>
@@ -559,6 +562,240 @@ function Icon({name,size=17,color="currentColor"}){
     case"bolt":return<svg {...c}><path d="M13 3L5 13.5h5.5L10 21l8-10.5h-5.5z"/></svg>;
     default:return null;
   }
+}
+
+// ── Lançamento por voz: entende a frase falada (tudo no aparelho, sem serviço externo) ──
+const semAcento=s=>s.normalize("NFD").replace(/[\u0300-\u036f]/g,"").toLowerCase();
+const NUM_PAL={um:1,uma:1,dois:2,duas:2,tres:3,quatro:4,cinco:5,seis:6,sete:7,oito:8,nove:9,dez:10,onze:11,doze:12,treze:13,quatorze:14,catorze:14,quinze:15,dezesseis:16,dezessete:17,dezoito:18,dezenove:19,vinte:20,trinta:30,quarenta:40,cinquenta:50,sessenta:60,setenta:70,oitenta:80,noventa:90,cem:100,cento:100,duzentos:200,duzentas:200,trezentos:300,trezentas:300,quatrocentos:400,quinhentos:500,seiscentos:600,setecentos:700,oitocentos:800,novecentos:900,mil:1000};
+// "mil duzentos e trinta" → "1230"; "2 mil" → "2000"
+function numerosFalados(txt){
+  const tk=txt.trim().split(/\s+/),out=[],key=t=>semAcento(t||"").replace(/[.,;:!?]+$/,"");
+  const val=i=>{const k=key(tk[i]);return Object.prototype.hasOwnProperty.call(NUM_PAL,k)?NUM_PAL[k]:null;};
+  for(let i=0;i<tk.length;){
+    let j=i,tot=0,cur=0,mil=false,any=false,soUm=true;
+    for(;;){
+      const e=any&&key(tk[j])==="e"?1:0,k=j+e;let v=val(k);
+      if(v==null&&/^\d{1,3}$/.test(key(tk[k]))&&((!any&&key(tk[k+1])==="mil")||(mil&&cur===0)))v=+key(tk[k]);
+      if(v==null)break;
+      if(v===1000){if(mil||e)break;tot=(cur||1)*1000;cur=0;mil=true;soUm=false;}
+      else{
+        const ok=v>=100?cur===0:v>=10?cur%100===0:cur%10===0&&(cur%100===0||cur%100>=20);
+        if(!ok)break;cur+=v;if(v!==1||any)soUm=false;
+      }
+      any=true;j=k+1;if(/[.,;:!?]$/.test(tk[k]))break;
+    }
+    if(any&&!(soUm&&!/^(real|reais|vez|centavos?)$/.test(key(tk[j])))){out.push(String(tot+cur)+((tk[j-1].match(/[,;]+$/)||[""])[0]));i=j;}
+    else{out.push(tk[i]);i++;}
+  }
+  return out.join(" ");
+}
+const VOZ_CATS=[
+  [/mercad|supermerc|padaria|\bpao\b|\bpaes\b|carne|acougue|hortifruti|feira|lanch|almoc|jantar|\bjanta\b|cafe|restaurante|pizz|hamburg|ifood|sorvete|\bbar\b|cerveja|comida|marmita|churrasc|acai|refeic|bolo|doce/,/aliment|comida|mercad/],
+  [/gasolina|alcool|etanol|combust|diesel|posto|uber|\b99\b|taxi|onibus|metro\b|pedagio|estacionam|oficina|pneu|mecanic|\bcarro\b|\bmoto\b|ipva|licenciam|lava jato|passagem/,/transp|carro/],
+  [/aluguel|condominio|\bluz\b|energia|\bagua\b|\bgas\b|internet|iptu|\bcasa\b|apartamento|movel|moveis|faxina|material de construcao/,/morad|casa/],
+  [/farmacia|remedio|medic|consulta|exame|dentista|hospital|drogaria|plano de saude|psicolog/,/saude/],
+  [/curso|faculdade|escola|livro|mensalidade|apostila|material escolar/,/educa/],
+  [/roupa|tenis|sapato|camis|calca|vestido|blusa|bermuda|sandalia|chinelo|centauro|renner|riachuelo/,/roup|vestu/],
+  [/netflix|spotify|amazon prime|disney|\bhbo\b|youtube|assinatura|icloud|celular|\bvivo\b|\bclaro\b|\btim\b/,/assin/],
+  [/cinema|show\b|viagem|hotel|jogo|festa|passeio|academia|total pass|gympass|futebol|ingresso|\bpraia\b/,/lazer/],
+];
+const VOZ_INC=[[/salario|adiantamento|decimo|ferias/,/salar/],[/freela|servico|projeto|\bbico\b/,/freela/],[/rendimento|dividend|juros|investi|acoes/,/invest/]];
+// devolve só o que foi entendido; o que não foi dito fica null
+function entendeFala(texto,{accs=[],cats=[],txs=[],hoje}){
+  let s=numerosFalados(String(texto||"").normalize("NFC").replace(/[!?;"“”]/g," ").replace(/\s+/g," "));
+  const cut=re=>{const m=semAcento(s).match(re);if(!m)return null;s=s.slice(0,m.index)+" "+s.slice(m.index+m[0].length);return m;};
+  const NUM="(\\d{1,3}(?:\\.\\d{3})+(?:,\\d{1,2})?|\\d+(?:[.,]\\d{1,2})?)(?![\\d/])";
+  const num=x=>+(x.includes(",")?x.replace(/\./g,"").replace(",","."):/\.\d{3}$/.test(x)?x.replace(/\./g,""):x);
+  const cent=(a,c)=>Math.round((num(a)+(c?+c/100:0))*100)/100;
+  const n0=semAcento(s),r={type:null,amount:null,desc:null,catId:null,date:null,card:null,payAccId:null,installments:1,pending:false};
+  if(/\b(recebi|ganhei|vendi|receita|entrou|caiu)\b/.test(n0))r.type="income";
+  else if(/\b(gastei|paguei|comprei|gasto|despesa|compra|custou)\b/.test(n0))r.type="expense";
+  // cartão: negação vem antes de tudo
+  if(cut(/\b(?:nao (?:foi |e |passei |paguei |usei )?(?:(?:no|com|pelo) )?(?:o )?(?:cartao|credito)|sem (?:ser (?:no )?)?cartao|fora do cartao)(?: de credito)?\b/))r.card=false;
+  if(cut(/\b(?:(?:ainda )?nao (?:paguei|foi pago|esta pago)|(?:vou|tenho que|preciso) pagar|(?:a|para|pra) pagar|pendente|que vence|vence(?:ndo)?|vencimento)\b/))r.pending=true;
+  // parcelas: "3 vezes de 100" (valor de cada) ou "300 em 3 vezes" (valor total)
+  let total=null,m;
+  if(m=cut(new RegExp("(?:\\b(?:parcelad[oa]|dividid[oa]|parcelei|dividi)\\s+)?(?:\\bem\\s+)?\\b(\\d{1,3})\\s*(?:x|vezes|parcelas)\\s+(?:iguais\\s+)?de\\s+(?:r\\$\\s*)?"+NUM+"(?:\\s*(?:reais|real))?(?:\\s+e\\s+(\\d{1,2})(?:\\s*centavos?)?(?=[\\s,.]|$))?"))){r.installments=+m[1];r.amount=cent(m[2],m[3]);}
+  else if(m=cut(/(?:\b(?:parcelad[oa]|dividid[oa]|parcelei|dividi)\s+)?(?:\bem\s+)?\b(\d{1,3})\s*(?:x\b|vezes\b|vez\b|parcelas?\b)/)){r.installments=+m[1];total=true;}
+  cut(/\bsem juros\b/);cut(/\ba vista\b/);
+  if(!(r.installments>=1&&r.installments<=120))r.installments=1;
+  // data
+  const [hy,hm,hd]=hoje.split("-").map(Number),iso=d=>`${d.getFullYear()}-${String(d.getMonth()+1).padStart(2,"0")}-${String(d.getDate()).padStart(2,"0")}`,rel=n=>iso(new Date(hy,hm-1,hd+n));
+  const MES=["janeiro","fevereiro","marco","abril","maio","junho","julho","agosto","setembro","outubro","novembro","dezembro"];
+  const mk=(y,mo,d)=>{const x=new Date(y,mo-1,d);return x.getMonth()===mo-1&&x.getDate()===d?iso(x):null;};
+  const perto=(d,mo,y)=>{ // sem ano/mês: compra = última data que já passou; a pagar = próxima
+    if(y)return mk(y,mo,d);
+    if(mo){const c=[hy-1,hy,hy+1].map(a=>mk(a,mo,d)).filter(Boolean);return r.pending?c.find(x=>x>=hoje)||null:c.filter(x=>x<=hoje).pop()||null;}
+    for(let k=0;k<4;k++){const b=new Date(hy,hm-1+(r.pending?k:-k),1),x=mk(b.getFullYear(),b.getMonth()+1,d);if(x&&(r.pending?x>=hoje:x<=hoje))return x;}
+    return null;
+  };
+  if(cut(/\banteontem\b/))r.date=rel(-2);
+  else if(cut(/\bontem\b/))r.date=rel(-1);
+  else if(cut(/\bamanha\b/))r.date=rel(1);
+  else if(cut(/\b(?:hoje|agora)\b/))r.date=hoje;
+  else if(m=cut(new RegExp("\\b(?:(?:no|em|do)\\s+)?(?:dia\\s+)?(\\d{1,2}|primeiro)[ºo°]?\\s+de\\s+("+MES.join("|")+")(?:\\s+(?:de\\s+)?(\\d{4}))?\\b")))r.date=perto(m[1]==="primeiro"?1:+m[1],MES.indexOf(m[2])+1,m[3]&&+m[3]);
+  else if(m=cut(/\b(?:(?:no|em)\s+)?(?:dia\s+)?(\d{1,2})\/(\d{1,2})(?:\/(\d{4}))?\b/))r.date=perto(+m[1],+m[2],m[3]&&+m[3]);
+  else if(m=cut(/\b(?:no\s+)?dia\s+(\d{1,2}|primeiro)[º°]?(?=[\s,.]|$)/))r.date=perto(m[1]==="primeiro"?1:+m[1]);
+  else if(m=cut(/\b(?:na|no|nesta|neste|nessa|nesse)\s+(domingo|segunda|terca|quarta|quinta|sexta|sabado)(?:[- ]feira)?(?:\s+passad[ao])?\b/)){const w=["domingo","segunda","terca","quarta","quinta","sexta","sabado"].indexOf(m[1]);r.date=rel(-((new Date(hy,hm-1,hd).getDay()-w+7)%7));}
+  if(r.date&&r.date>hoje)r.pending=true;
+  // valor
+  if(r.amount==null){
+    const C="(?:\\s+e\\s+(\\d{1,2})(?:\\s*centavos?)?(?=[\\s,.]|$))?",P="(?:\\b(?:por|de|valor|custou|deu|foi|total)\\s+)*";
+    if((m=cut(new RegExp(P+"r\\$\\s*"+NUM+"(?:\\s*(?:reais|real)\\b)?"+C)))||(m=cut(new RegExp(P+"\\b"+NUM+"\\s*(?:reais|real|contos?|pilas?|pratas?)\\b"+C))))r.amount=cent(m[1],m[2]);
+    else if(m=cut(/\b(\d{1,2})\s*centavos?\b/))r.amount=+m[1]/100;
+    else if(m=cut(new RegExp("\\b(?:valor(?: foi| de| e)?|por|custou|deu|paguei|gastei|recebi|total(?: de)?)\\s+"+NUM+"(?:\\s+e\\s+(\\d{2})(?=[\\s,.]|$))?")))r.amount=cent(m[1],m[2]);
+    else{const all=[...semAcento(s).matchAll(new RegExp("(?:^|\\s)"+NUM+"(?:\\s+e\\s+(\\d{2}))?(?=[\\s,.]|$)","g"))];
+      if(all.length){m=all.find(x=>/,\d/.test(x[1])||x[2])||all[all.length-1];s=s.slice(0,m.index)+" "+s.slice(m.index+m[0].length);r.amount=cent(m[1],m[2]);}}
+    if(r.amount!=null&&total&&r.installments>1)r.amount=Math.round(r.amount/r.installments*100)/100;
+  }
+  if(!(r.amount>0))r.amount=null;
+  // conta ou cartão pelo nome cadastrado ("nubank", "pix", "dinheiro")
+  const esc=x=>x.replace(/[.*+?^${}()|[\]\\]/g,"\\$&"),parts=[];
+  accs.forEach(a=>semAcento(a.name).split(/[\/,|]+|\s-\s/).forEach(p=>{const w=p.split(/[^a-z0-9]+/).filter(x=>x.length>1&&!/^(cartao|conta|corrente|banco|credito|de|do|da)$/.test(x)).join(" ");if(w.length>2)parts.push({w,a});}));
+  parts.sort((a,b)=>b.w.length-a.w.length);
+  let said=false,hit=null;
+  for(const p of parts){m=cut(new RegExp("(?:\\b(?:foi|passei|paguei)\\s+)?(?:\\b(?:no|na|pelo|pela|com|do|da|via|em|usando|por|de)\\s+)?(?:\\b(?:o|a|meu|minha)\\s+)?(?:\\b(?:cartao|conta|banco)\\s+)?(?:\\b(?:de\\s+)?(?:credito|debito)\\s+)?(?:\\b(?:do|da|de|no|na)\\s+)?\\b"+esc(p.w).replace(/ /g,"\\s+")+"\\b"));if(m){hit=p;said=/cartao|credito/.test(m[0])&&!/debito/.test(m[0]);break;}}
+  if(cut(/(?:\b(?:foi|passei|paguei)\s+)?(?:\b(?:no|na|com|por|via|de|em)\s+)?(?:\bo\s+)?(?:\bcartao\s+(?:de|no)\s+)?\bdebito\b|(?:\b(?:no|por|via|com|de)\s+)?\bpix\b|\b(?:em|no|com)\s+dinheiro\b/)&&r.card==null&&!said)r.card=false;
+  if(cut(/(?:\b(?:foi|passei|paguei)\s+)?(?:\b(?:no|com|pelo|em|na)\s+)?(?:\b(?:o|meu)\s+)?\b(?:cartao(?:\s+de\s+credito)?|credito)\b/)&&r.card==null)said=true;
+  if(hit){const same=parts.filter(p=>p.w===hit.w).map(p=>p.a),a=same.find(x=>(x.tipo==="cartao")===said)||hit.a;r.payAccId=a.id;if(r.card==null)r.card=a.tipo==="cartao"||said;}
+  else if(said)r.card=true;
+  // o que e onde
+  const LB="\\b(?:descricao|local|lugar|onde|categoria|valor)\\b";
+  const pick=re=>{const before=s,k=semAcento(before).match(new RegExp("\\b(?:"+re+")(?:\\s+(?:foi|e|do gasto))?\\s*:?\\s+(.+?)(?=\\s*,|\\s+"+LB+"|$)"));if(!k)return null;const st=k.index+k[0].length-k[1].length,t=before.slice(st,st+k[1].length);s=before.slice(0,k.index)+" , "+before.slice(k.index+k[0].length);return t;};
+  while(cut(/\b(?:sim|nao)\b/)){}
+  let what=pick("descricao"),where=pick("local|lugar|onde");const catF=pick("categoria");
+  const FIL=/\b(?:por favor|oi|ok|eu|fui|la|gastei|paguei|comprei|fiz|uma compra|compra|um gasto|gasto|despesa|receita|novo lancamento|lancamento|lanca|lancar|lance|adiciona|adicionar|adicione|registra|registrar|registre|coloca|colocar|coloque|anota|anotar|anote|recebi|ganhei|entrou|caiu|foi|custou|deu|valor|reais|sim|nao)\b/;
+  while(cut(FIL)){}
+  const limpa=t=>{t=(t||"").replace(/[,.:]+(?=\s|$)/g," ").replace(/\s+/g," ").trim();let a;do{a=t;t=t.replace(/^(?:com|de|do|da|dos|das|um|uma|uns|umas|o|a|os|as|e|pra|para|por|comprando|que|meu|minha|no|na|em)(?:\s+|$)/i,"").replace(/(?:^|\s+)(?:com|de|do|da|e|por|pra|para|no|na|em|o|a|um|uma|que)$/i,"").trim();}while(a!==t);return t;};
+  if(where==null){m=semAcento(s).match(/\b(?:no|na|nos|nas|em|num|numa)\s+(.+?)(?=\s+(?:com|comprando|pra|para|por|e)\b|\s*,|$)/);if(m){const st=m.index+m[0].length-m[1].length;where=s.slice(st,st+m[1].length);s=s.slice(0,m.index)+" "+s.slice(m.index+m[0].length);}}
+  if(what==null)what=s;
+  const cap=t=>t.charAt(0).toUpperCase()+t.slice(1);what=limpa(what);where=limpa(where);
+  r.desc=[what,where].filter(Boolean).map(cap).join(" - ")||null;
+  // categoria: a falada, a que você já usou para a mesma descrição, palavras conhecidas, "Outros"
+  const ty=r.type||"expense",pool=cats.filter(c=>c.type===ty),txt=semAcento([what,where].join(" ")),byName=re=>pool.find(c=>re.test(semAcento(c.name)));
+  let c=catF&&pool.find(x=>semAcento(x.name).includes(semAcento(limpa(catF)))||semAcento(limpa(catF)).includes(semAcento(x.name)));
+  if(!c&&r.desc){const keys=[semAcento(r.desc),semAcento(what),semAcento(where)].filter(k=>k.length>2);
+    for(const k of keys){const t=[...txs].reverse().find(x=>x.type===ty&&pool.some(y=>y.id===x.catId)&&semAcento(x.desc||"")===k);if(t){c=pool.find(y=>y.id===t.catId);break;}}}
+  if(!c&&txt)for(const src of [semAcento(what),semAcento(where)]){if(!src||c)continue;c=pool.find(y=>src.includes(semAcento(y.name)));if(!c)for(const[re,cr]of(ty==="income"?VOZ_INC:VOZ_CATS))if(re.test(src)&&(c=byName(cr)))break;}
+  r.catId=(c||byName(/outr/)||pool[0]||{}).id||"";
+  return r;
+}
+
+// Conversa por voz: ouve a frase, pergunta só o que faltou, mostra o resumo e lança sozinho.
+const VOZ_PERG={amount:"Qual foi o valor?",desc:"O que você comprou, e onde?",card:"Foi no cartão?"};
+const VOZ_SEG=5;
+function VozLancamento(props){
+  const pr=useRef(props);pr.current=props;
+  const SR=window.SpeechRecognition||window.webkitSpeechRecognition;
+  const[st,setSt]=useState("idle"); // idle | ouvindo | falando | resumo | feito
+  const[ouvido,setOuvido]=useState("");
+  const[falta,setFalta]=useState(null);
+  const[d,setD]=useState(null);
+  const[seg,setSeg]=useState(VOZ_SEG);
+  const[err,setErr]=useState("");
+  const[txt,setTxt]=useState("");
+  const[auto,setAuto]=useState(()=>lsGet("fc_vozAuto")!=="0");
+  const ref=useRef({d:null,falta:null,rec:null,tm:[],vivo:true,ids:[]});
+  const R=ref.current;
+  const later=(f,ms)=>{const t=setTimeout(()=>{if(R.vivo)f();},ms);R.tm.push(t);};
+  const para=()=>{R.tm.forEach(clearTimeout);R.tm=[];const r=R.rec;R.rec=null;if(r){r.onresult=r.onend=r.onerror=null;try{r.abort();}catch{}}try{window.speechSynthesis?.cancel();}catch{}};
+  // fala em voz alta e só depois segue (com limite de tempo, pois alguns navegadores não avisam o fim)
+  const fala=(t,depois)=>{
+    let ok=false;const fim=()=>{if(ok||!R.vivo)return;ok=true;depois&&depois();};
+    try{
+      if(!window.speechSynthesis)throw 0;
+      const u=new SpeechSynthesisUtterance(t);u.lang="pt-BR";u.rate=1.05;
+      const v=window.speechSynthesis.getVoices().find(x=>/^pt[-_]BR/i.test(x.lang));if(v)u.voice=v;
+      u.onend=fim;u.onerror=fim;R.u=u;window.speechSynthesis.speak(u);later(fim,1800+t.length*95);
+    }catch{later(fim,50);}
+  };
+  const ouve=()=>{
+    if(R.rec)return;
+    setErr("");setOuvido("");
+    if(!SR){setSt("idle");setErr("Este navegador não tem reconhecimento de voz. Escreva a frase abaixo ou use o microfone do teclado.");return;}
+    const rec=new SR();let fim="",parc="",falhou=false;
+    rec.lang="pt-BR";rec.interimResults=true;rec.continuous=false;rec.maxAlternatives=1;
+    rec.onresult=e=>{fim="";parc="";for(let i=0;i<e.results.length;i++){const r=e.results[i];if(r.isFinal)fim+=r[0].transcript+" ";else parc+=r[0].transcript;}setOuvido((fim+parc).trim());};
+    rec.onerror=e=>{
+      if(e.error==="aborted")return;falhou=true;
+      setErr({"not-allowed":"O microfone está bloqueado. Libere o microfone para este site nas permissões do navegador, ou escreva a frase abaixo.","service-not-allowed":"O reconhecimento de voz não está liberado aqui. Escreva a frase abaixo ou use o microfone do teclado.","no-speech":"Não ouvi nada. Toque no microfone e fale de novo.","audio-capture":"Não encontrei um microfone neste aparelho.","network":"O reconhecimento de voz precisa de internet."}[e.error]||"Não consegui ouvir. Tente de novo.");
+    };
+    rec.onend=()=>{if(R.rec!==rec)return;R.rec=null;if(!R.vivo)return;const t=(fim+parc).trim();if(t&&!falhou)entende(t);else{setSt("idle");if(!falhou)setErr("Não ouvi nada. Toque no microfone e fale de novo.");}};
+    try{R.rec=rec;rec.start();setSt("ouvindo");}catch{R.rec=null;setSt("idle");setErr("Toque no microfone para falar.");}
+  };
+  const entende=t=>{
+    setOuvido(t);setErr("");
+    const c=pr.current,p=entendeFala(t,{accs:c.accs,cats:c.cats,txs:c.txs,hoje:today()}),q=R.falta;let n;
+    if(!R.d)n={...p,type:p.type||"expense"};
+    else{ // resposta a uma pergunta: completa só o que faltava
+      n={...R.d};
+      if(q==="card"){
+        const k=semAcento(t);
+        if(p.card!=null)n.card=p.card;else if(/\b(nao|negativo|nem)\b/.test(k))n.card=false;else if(/\b(sim|foi|isso|claro|aham|uhum|positivo)\b/.test(k))n.card=true;
+        if(p.payAccId)n.payAccId=p.payAccId;
+      }else{
+        if(n.amount==null&&p.amount!=null){n.amount=p.amount;if(n.installments>1&&p.installments===1)n.amount=Math.round(p.amount/n.installments*100)/100;}
+        if(n.desc==null&&p.desc){n.desc=p.desc;n.catId=p.type===n.type||!p.type?entendeFala((n.type==="income"?"recebi ":"gastei ")+t,{accs:c.accs,cats:c.cats,txs:c.txs,hoje:today()}).catId:n.catId;}
+        if(n.card==null&&p.card!=null){n.card=p.card;n.payAccId=p.payAccId;}
+        if(!n.date&&p.date){n.date=p.date;n.pending=n.pending||p.pending;}
+        if(n.installments===1&&p.installments>1){n.installments=p.installments;}
+      }
+    }
+    segue(n);
+  };
+  const segue=n=>{
+    R.d=n;setD(n);
+    const f=n.amount==null?"amount":!n.desc?"desc":n.type==="expense"&&n.card==null?"card":null;
+    const rep=f&&f===R.falta;R.falta=f;setFalta(f);
+    if(f){setSt("falando");fala((rep?"Não entendi. ":"")+VOZ_PERG[f],()=>ouve());return;}
+    const x=pr.current.monta(n);
+    setSeg(VOZ_SEG);setSt("resumo");
+    fala(`${x.desc}, ${x.type==="income"?"receita de ":""}${valorFalado(x.amount)}${x.installments>1?` em ${x.installments} vezes`:""}${x.type==="income"?"":n.card?", no cartão":""}.`);
+    const passo=k=>later(()=>{setSeg(k);if(k<=0)lanca();else passo(k-1);},1000);passo(VOZ_SEG-1);
+  };
+  const valorFalado=v=>{const r=Math.floor(v+1e-9),c=Math.round((v-r)*100);return[r>0&&`${r} ${r===1?"real":"reais"}`,c>0&&`${c} ${c===1?"centavo":"centavos"}`].filter(Boolean).join(" e ");};
+  const lanca=()=>{if(!R.d||R.ids.length)return;para();R.ids=pr.current.onSave(pr.current.monta(R.d));setSt("feito");fala("Lançado.");};
+  const zera=()=>{para();R.d=null;R.falta=null;R.ids=[];setD(null);setFalta(null);setOuvido("");setErr("");setTxt("");};
+  const desfaz=()=>{pr.current.onUndo(R.ids);zera();setSt("idle");setErr("Lançamento desfeito.");};
+  React.useEffect(()=>{R.vivo=true;if(auto&&SR)ouve();return()=>{R.vivo=false;para();};},[]);
+  const x=d&&(st==="resumo"||st==="feito")?props.monta(d):null;
+  const lin=x&&[["Valor",fmtBRL(x.amount)+(x.installments>1?` × ${x.installments} parcelas`:"")],["Categoria",(()=>{const c=props.cats.find(c=>c.id===x.catId);return c?`${c.icon} ${c.name}`:"Sem categoria";})()],
+    x.type==="expense"&&["Cartão",d.card?"Sim":"Não"],["Conta",(()=>{const a=props.accs.find(a=>a.id===x.payAccId);return a?`${a.icon} ${a.name}`:"Nenhuma";})()],["Data",x.date.split("-").reverse().join("/")],x.paid!=null&&["Situação",x.paid?(x.type==="income"?"Recebido":"Pago"):(x.type==="income"?"A receber":"A pagar")]].filter(Boolean);
+  const bt=(bg,c)=>({border:"none",borderRadius:12,padding:"11px 14px",fontSize:13,fontWeight:700,cursor:"pointer",background:bg,color:c});
+  return<div style={{background:T.indigo,color:"#fff",borderRadius:18,padding:16,marginBottom:16}}>
+    {!x&&<div style={{textAlign:"center"}}>
+      <button onClick={()=>{if(st==="ouvindo"){try{R.rec?.stop();}catch{}}else{para();ouve();}}} aria-label={st==="ouvindo"?"Parar de ouvir":"Falar lançamento"} className={st==="ouvindo"?"fc-mic":""} style={{width:72,height:72,borderRadius:"50%",border:"none",background:st==="ouvindo"?T.red:"#fff",color:st==="ouvindo"?"#fff":T.indigo,cursor:"pointer",display:"inline-flex",alignItems:"center",justifyContent:"center"}}>
+        <svg width="30" height="30" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><rect x="9" y="3" width="6" height="11" rx="3"/><path d="M5 11a7 7 0 0014 0M12 18v3"/></svg>
+      </button>
+      <div aria-live="polite" style={{marginTop:10,fontSize:16,fontWeight:700}}>{falta?VOZ_PERG[falta]:st==="ouvindo"?"Pode falar…":"Toque e fale o lançamento"}</div>
+      {falta&&d&&<div style={{fontSize:12.5,color:"#C9D3E8",marginTop:4}}>Já entendi: {[d.desc,d.amount!=null&&fmtBRL(d.amount),d.card!=null&&(d.card?"no cartão":"fora do cartão")].filter(Boolean).join(" · ")||"nada ainda"}</div>}
+      <div style={{fontSize:13,color:"#C9D3E8",marginTop:6,minHeight:19,lineHeight:1.45}}>{ouvido?`“${ouvido}”`:!falta&&"Ex.: “Gastei 50 reais no posto com gasolina, no cartão”"}</div>
+      {err&&<div role="alert" style={{fontSize:12.5,marginTop:8,background:"rgba(255,255,255,.12)",borderRadius:10,padding:"8px 10px",lineHeight:1.45}}>{err}</div>}
+      <form onSubmit={e=>{e.preventDefault();const t=txt.trim();if(!t)return;para();setTxt("");entende(t);}} style={{display:"flex",gap:8,marginTop:12}}>
+        <input value={txt} onFocus={()=>{if(st==="ouvindo"){para();setSt("idle");}}} onChange={e=>setTxt(e.target.value)} aria-label="Escrever a frase" placeholder="ou escreva a frase aqui" style={{...inp,flex:1,minWidth:0,border:"none"}}/>
+        <button type="submit" style={bt("rgba(255,255,255,.18)","#fff")}>Enviar</button>
+      </form>
+      {SR&&<label style={{display:"inline-flex",alignItems:"center",gap:7,marginTop:12,fontSize:12,color:"#C9D3E8",cursor:"pointer"}}><input type="checkbox" checked={auto} onChange={e=>{setAuto(e.target.checked);lsSet("fc_vozAuto",e.target.checked?"1":"0");}} style={{accentColor:T.green}}/>Começar a ouvir assim que abrir</label>}
+    </div>}
+    {x&&<div>
+      <div style={{display:"flex",justifyContent:"space-between",gap:10,alignItems:"baseline"}}><div style={{fontSize:18,fontWeight:700,minWidth:0,overflowWrap:"anywhere"}}>{x.desc}</div><span style={{fontSize:12,fontWeight:700,borderRadius:8,padding:"3px 9px",background:x.type==="income"?T.green:T.red,flexShrink:0}}>{x.type==="income"?"Receita":"Gasto"}</span></div>
+      <div style={{display:"grid",gridTemplateColumns:"1fr 1fr",gap:"8px 14px",margin:"12px 0 14px"}}>{lin.map(([l,v])=><div key={l}><div style={{fontSize:11.5,color:"#C9D3E8"}}>{l}</div><div style={{fontSize:14,fontWeight:600}}>{v}</div></div>)}</div>
+      {st==="resumo"?<>
+        <div aria-hidden="true" style={{height:5,borderRadius:3,background:"rgba(255,255,255,.18)",overflow:"hidden",marginBottom:12}}><div style={{height:5,background:"#6FD3AE",width:seg/VOZ_SEG*100+"%",transition:"width 1s linear"}}/></div>
+        <div style={{display:"flex",gap:8,flexWrap:"wrap"}}>
+          <button onClick={lanca} style={{...bt("#fff",T.indigo),flex:"1 1 130px"}}>Lançar agora ({seg}s)</button>
+          <button onClick={()=>{para();props.onEdit(props.monta(R.d));}} style={bt("rgba(255,255,255,.18)","#fff")}>Corrigir</button>
+          <button onClick={()=>{zera();setSt("idle");}} style={bt("rgba(255,255,255,.18)","#fff")}>Cancelar</button>
+        </div></>
+      :<>
+        <div aria-live="polite" style={{fontSize:14,fontWeight:700,color:"#8FE3C4",marginBottom:12}}>✓ Lançado{x.installments>1?` em ${x.installments} parcelas`:""}</div>
+        <div style={{display:"flex",gap:8,flexWrap:"wrap"}}>
+          <button onClick={()=>{zera();setSt("idle");ouve();}} style={{...bt("#fff",T.indigo),flex:"1 1 130px"}}>Falar outro</button>
+          <button onClick={desfaz} style={bt("rgba(255,255,255,.18)","#fff")}>Desfazer</button>
+          <button onClick={props.onClose} style={bt("rgba(255,255,255,.18)","#fff")}>Fechar</button>
+        </div></>}
+    </div>}
+  </div>;
 }
 
 function Modal({title,onClose,children,wide=false,z=300}){
@@ -1698,6 +1935,19 @@ service cloud.firestore {
   };
   const togBill=id=>{const mk=month;const c2=(state.billPayments||{})[mk]||{};const up={...c2,[id]:!c2[id]};if(!up[id])delete up[id];upd({billPayments:{...state.billPayments,[mk]:up}});};
 
+  // ── Lançamento por voz ──
+  const vozMonta=n=>{
+    const inc=n.type==="income",pix=accounts.find(a=>/pix|debito/.test(semAcento(a.name)))||accounts[0],acc=payAccs.find(a=>a.id===n.payAccId)||(inc?accounts[0]:pix),card=isCard(acc);
+    return{type:n.type,desc:n.desc,amount:n.amount,catId:n.catId||"",payAccId:acc?.id||"",date:n.date||today(),installments:inc?1:n.installments,cardGroup:!inc&&!!n.card&&!card,paid:card?null:!n.pending};
+  };
+  const vozSalva=x=>{
+    const id0=Date.now(),{installments:total,...b}=x,base={...b,recurring:false,dedupCard:false,dedupCardAmount:null};
+    const novos=total>1?Array.from({length:total},(_,i)=>({id:id0+i,...base,date:addMonthsDate(x.date,i),installments:total,installmentOf:i+1,groupId:id0,paid:i===0?x.paid:(x.paid===null?null:false)})):[{id:id0,...base}];
+    upd({transactions:[...stateRef.current.transactions,...novos]});
+    return novos.map(t=>t.id);
+  };
+  const vozDesfaz=ids=>upd({transactions:stateRef.current.transactions.filter(t=>!ids.includes(t.id))});
+  const vozCorrige=x=>{setFabMod(false);setTxF({...mkTx(x.type),desc:x.desc,amount:String(x.amount),catId:x.catId,payAccId:x.payAccId,date:x.date,installments:String(x.installments),cardGroup:x.cardGroup,paid:x.paid!==false});setTxMod("new");};
   const openNewTx=type=>{setTxF(mkTx(type));setTxMod("new");};
   const openEditTx=t=>{
     if(t.isProj&&t.projType==="rec"){
@@ -2594,7 +2844,9 @@ service cloud.firestore {
       </Modal>}
 
       {/* ── MODAIS ── */}
-      {fabMod&&<Modal title="Novo" onClose={()=>setFabMod(false)} z={260}>
+      {fabMod&&<Modal title="Novo lançamento" onClose={()=>setFabMod(false)} z={260}>
+        <VozLancamento accs={payAccs} cats={cats} txs={state.transactions} monta={vozMonta} onSave={vozSalva} onUndo={vozDesfaz} onEdit={vozCorrige} onClose={()=>setFabMod(false)}/>
+        <p style={{fontSize:12,fontWeight:600,color:T.sub,marginBottom:8}}>Ou preencha você mesmo</p>
         <div style={{display:"grid",gridTemplateColumns:"1fr 1fr",gap:10}}>
           {[{l:"Despesa",ic:"−",c:T.red,f:()=>{setFabMod(false);openNewTx("expense");}},
             {l:"Receita",ic:"+",c:T.green,f:()=>{setFabMod(false);openNewTx("income");}},
