@@ -692,6 +692,58 @@ const VOZ_SEG=5;
 // Antes de cada uso fica uma marca em fc_vozIos; se o app for reaberto com ela, houve travamento e ele passa a usar o ditado do teclado.
 const EH_IOS=/iPad|iPhone|iPod/.test(navigator.userAgent)||(/Macintosh/.test(navigator.userAgent)&&navigator.maxTouchPoints>1);
 const VOZ_OLA="O que você gastou, onde e quanto?";
+// ── Voz que conversa com a pessoa: escolhida entre as vozes do próprio aparelho e lembrada nele ──
+const VOZ_RITMO=[["Calma",.88],["Normal",1.05],["Rápida",1.25]],VOZ_TOM=[["Grave",.8],["Normal",1],["Agudo",1.25]];
+const vozPref=()=>{const b={uri:"otavio",rate:1.05,pitch:1};try{return{...b,...JSON.parse(lsGet("fc_voz")||"{}")};}catch{return b;}};
+// Voz gravada (pasta voz/): as frases são fixas, então soam naturais e iguais em qualquer aparelho.
+// Se um áudio não tocar, quem chamou usa a voz do aparelho no lugar.
+const VOZ_CLIPE={amount:"valor",desc:"desc",card:"cartao"};
+const VOZ_SOM=new Audio();VOZ_SOM.preload="auto";let vozVez=0;
+const calaVoz=()=>{vozVez++;VOZ_SOM.onended=VOZ_SOM.onerror=null;try{if(!VOZ_SOM.paused)VOZ_SOM.pause();}catch{}};
+const tocaVoz=(clipes,fim,falha)=>{
+  calaVoz();const vez=vozVez;let i=0;
+  const erro=()=>{if(vez!==vozVez)return;calaVoz();falha&&falha();};
+  const prox=()=>{
+    if(vez!==vozVez)return;
+    if(i>=clipes.length){calaVoz();fim&&fim();return;}
+    VOZ_SOM.onended=prox;VOZ_SOM.onerror=erro;VOZ_SOM.src=`voz/otavio-${clipes[i++]}.mp3`;
+    try{const r=VOZ_SOM.play();if(r&&r.catch)r.catch(erro);}catch{erro();}
+  };
+  prox();
+};
+const vozesPt=()=>{
+  let l=[];try{l=window.speechSynthesis.getVoices();}catch{}
+  const br=l.filter(v=>/^pt[-_]BR/i.test(v.lang)),r=br.length?br:l.filter(v=>/^pt/i.test(v.lang)),vistos={},ids=new Set();
+  return r.filter(v=>!ids.has(v.voiceURI)&&ids.add(v.voiceURI)).map(v=>{
+    let n=v.name.replace(/^(Microsoft|Google|Apple)\s+/i,"").replace(/\s+-\s+.*$/,"").replace(/\s*\(.*$/,"").replace(/\s+Online$/i,"").trim();
+    if(!n||/portugu|brasil|brazil|^pt[-_]/i.test(n))n="Voz";
+    vistos[n]=(vistos[n]||0)+1;return{v,n,k:vistos[n]};
+  }).map(x=>({v:x.v,nome:vistos[x.n]>1||x.n==="Voz"?`${x.n} ${x.k}`:x.n}));
+};
+const vozFrase=t=>{
+  const p=vozPref(),u=new SpeechSynthesisUtterance(t),l=vozesPt(),x=l.find(x=>x.v.voiceURI===p.uri)||l[0];
+  u.lang="pt-BR";u.rate=p.rate;u.pitch=p.pitch;if(x)u.voice=x.v;return u;
+};
+function VozEscolha({onClose}){
+  const[l,setL]=useState(vozesPt),[p,setP]=useState(vozPref);
+  React.useEffect(()=>{const s=window.speechSynthesis;if(!s)return;const f=()=>setL(vozesPt());f();s.addEventListener?.("voiceschanged",f);const t=setTimeout(f,800);return()=>{clearTimeout(t);calaVoz();s.removeEventListener?.("voiceschanged",f);try{if(s.speaking||s.pending)s.cancel();}catch{}};},[]);
+  const muda=q=>{const n={...p,...q};setP(n);lsSet("fc_voz",JSON.stringify(n));calaVoz();try{const s=window.speechSynthesis;if(s&&(s.speaking||s.pending))s.cancel();if(n.uri==="otavio"){tocaVoz(["confere","cartao"]);return;}const u=vozFrase("Oi! Entendi: padaria, dez reais. Foi no cartão?");VozEscolha.u=u;s.speak(u);}catch{}};
+  const gravada=p.uri==="otavio",atual=gravada?"otavio":(l.find(x=>x.v.voiceURI===p.uri)||l[0])?.v.voiceURI;
+  const chip=on=>({border:"none",borderRadius:10,padding:"10px 12px",fontSize:13,fontWeight:700,cursor:"pointer",background:on?"#D6F5E3":"rgba(255,255,255,.13)",color:on?"#0B3B2A":"#fff"});
+  const linha=(tit,ops,campo)=><div role="group" aria-label={tit}><div style={{fontSize:12.5,color:"#C9D3E8",marginBottom:6}}>{tit}</div><div style={{display:"flex",gap:6,flexWrap:"wrap"}}>{ops.map(([n,v])=><button key={n} type="button" aria-pressed={p[campo]===v} onClick={()=>muda({[campo]:v})} style={{...chip(p[campo]===v),flex:1}}>{n}</button>)}</div></div>;
+  return<div style={{display:"flex",flexDirection:"column",gap:12,padding:"10px 0 4px"}}>
+    <div style={{fontSize:13,color:"#C9D3E8",lineHeight:1.45}}>Toque em uma opção para ouvir. A última que você tocar fica valendo neste aparelho.</div>
+    <div role="group" aria-label="Voz"><div style={{fontSize:12.5,color:"#C9D3E8",marginBottom:6}}>Voz natural</div>
+      <button type="button" aria-pressed={gravada} onClick={()=>muda({uri:"otavio"})} style={{...chip(gravada),textAlign:"left",width:"100%",marginBottom:12}}>▶ Otávio</button>
+      <div style={{fontSize:12.5,color:"#C9D3E8",marginBottom:6}}>Vozes deste aparelho</div>
+      {l.length?<div style={{display:"grid",gridTemplateColumns:"1fr 1fr",gap:6}}>{l.map(({v,nome})=><button key={v.voiceURI} type="button" aria-pressed={v.voiceURI===atual} onClick={()=>muda({uri:v.voiceURI})} style={{...chip(v.voiceURI===atual),textAlign:"left"}}>▶ {nome}</button>)}</div>
+      :<div style={{fontSize:13}}>Este aparelho não informou nenhuma voz em português.</div>}
+    </div>
+    {!gravada&&linha("Velocidade",VOZ_RITMO,"rate")}
+    {!gravada&&linha("Tom",VOZ_TOM,"pitch")}
+    <button type="button" onClick={onClose} style={{border:"none",borderRadius:12,padding:12,fontSize:14,fontWeight:700,cursor:"pointer",background:"#fff",color:T.indigo}}>Usar esta voz</button>
+  </div>;
+}
 const EH_ANDROID=/Android/.test(navigator.userAgent);
 function VozLancamento(props){
   const pr=useRef(props);pr.current=props;
@@ -702,6 +754,7 @@ function VozLancamento(props){
   const[msgs,setMsgs]=useState([{t:VOZ_OLA}]);
   const diz=(t,eu)=>setMsgs(m=>[...m,{t,eu}].slice(-14));
   const fimChat=useRef(null);
+  const[escolhe,setEscolhe]=useState(false);
   const[falta,setFalta]=useState(null);
   const[d,setD]=useState(null);
   const[seg,setSeg]=useState(VOZ_SEG);
@@ -715,16 +768,16 @@ function VozLancamento(props){
   // apaga a marca só depois de um tempo com a tela viva; se travar, ela fica
   const respondeu=()=>{if(EH_IOS)setTimeout(()=>{if(lsGet("fc_vozIos")==="testando"&&!R.rec)lsSet("fc_vozIos",null);},800);};
   const usaDitado=msg=>{para();if(EH_IOS)lsSet("fc_vozIos","ditado");setDitado(true);setSt("idle");setErr(msg);};
-  const para=()=>{clearInterval(R.rel);R.seg=false;R.tm.forEach(clearTimeout);R.tm=[];clearTimeout(R.ditT);const r=R.rec;R.rec=null;if(r){r.onstart=r.onresult=r.onend=r.onerror=null;try{r.abort();}catch{}respondeu();}try{const v=window.speechSynthesis;if(v&&(!EH_IOS||v.speaking||v.pending))v.cancel();}catch{}};
+  const para=()=>{calaVoz();clearInterval(R.rel);R.seg=false;R.tm.forEach(clearTimeout);R.tm=[];clearTimeout(R.ditT);const r=R.rec;R.rec=null;if(r){r.onstart=r.onresult=r.onend=r.onerror=null;try{r.abort();}catch{}respondeu();}try{const v=window.speechSynthesis;if(v&&(!EH_IOS||v.speaking||v.pending))v.cancel();}catch{}};
   // fala em voz alta e só depois segue (com limite de tempo, pois alguns navegadores não avisam o fim)
-  const fala=(t,depois,depressa)=>{
-    if(EH_IOS&&!depressa){later(()=>fala(t,depois,true),350);return;} // no iPhone, espera o microfone soltar o áudio antes de falar
+  const fala=(t,depois,clipes,depressa)=>{
+    if(EH_IOS&&!depressa){later(()=>fala(t,depois,clipes,true),350);return;} // no iPhone, espera o microfone soltar o áudio antes de falar
     let ok=false;const fim=()=>{if(ok||!R.vivo)return;ok=true;depois&&depois();};
+    if(clipes&&vozPref().uri==="otavio"){tocaVoz(clipes,fim,()=>{if(R.vivo&&!ok)fala(t,depois,null,true);});later(fim,3000+clipes.length*3500);return;}
     try{
       if(!window.speechSynthesis)throw 0;
-      const u=new SpeechSynthesisUtterance(t);u.lang="pt-BR";u.rate=1.05;
-      const v=window.speechSynthesis.getVoices().find(x=>/^pt[-_]BR/i.test(x.lang));if(v)u.voice=v;
-      u.onend=fim;u.onerror=fim;R.u=u;window.speechSynthesis.speak(u);later(fim,1800+t.length*95);
+      const u=vozFrase(t);
+      u.onend=fim;u.onerror=fim;R.u=u;window.speechSynthesis.speak(u);later(fim,1800+t.length*100/u.rate);
     }catch{later(fim,50);}
   };
   // ── Segurar para falar, soltar para enviar ──
@@ -765,7 +818,7 @@ function VozLancamento(props){
   };
   const conclui=()=>{
     const t=(R.txt+R.parc).trim();para();respondeu();
-    if(t)entende(t);else{const m="Não ouvi nada. Segure o botão e fale de novo.";diz(m);setSt("falando");fala(m,()=>setSt(s=>s==="falando"?"idle":s));}
+    if(t)entende(t);else{const m="Não ouvi nada. Segure o botão e fale de novo.";diz(m);setSt("falando");fala(m,()=>setSt(s=>s==="falando"?"idle":s),["nada"]);}
   };
   const solta=cancela=>{
     if(!R.seg)return;
@@ -827,19 +880,21 @@ function VozLancamento(props){
     if(f){
       const ja=[n.desc,n.amount!=null&&fmtBRL(n.amount),n.card!=null&&n.type==="expense"&&(n.card?"no cartão":"fora do cartão")].filter(Boolean).join(" · "),q=(rep?"Não entendi. ":"")+VOZ_PERG[f];
       diz((ja&&!rep?`Entendi: ${ja}. `:"")+q);
-      setSt("falando");fala(q,()=>setSt(s=>s==="falando"?"idle":s));return;
+      setSt("falando");fala(q,()=>setSt(s=>s==="falando"?"idle":s),[...(rep?["naoentendi"]:[]),VOZ_CLIPE[f]]);return;
     }
     const x=pr.current.monta(n);
     setSeg(VOZ_SEG);setSt("resumo");
-    fala(`${x.desc}, ${x.type==="income"?"receita de ":""}${valorFalado(x.amount)}${x.installments>1?` em ${x.installments} vezes`:""}${x.type==="income"?"":n.card?", no cartão":""}.`);
+    fala(`${x.desc}, ${x.type==="income"?"receita de ":""}${valorFalado(x.amount)}${x.installments>1?` em ${x.installments} vezes`:""}${x.type==="income"?"":n.card?", no cartão":""}.`,null,["confere"]);
     const passo=k=>later(()=>{setSeg(k);if(k<=0)lanca();else passo(k-1);},1000);passo(VOZ_SEG-1);
   };
   const valorFalado=v=>{const r=Math.floor(v+1e-9),c=Math.round((v-r)*100);return[r>0&&`${r} ${r===1?"real":"reais"}`,c>0&&`${c} ${c===1?"centavo":"centavos"}`].filter(Boolean).join(" e ");};
-  const lanca=()=>{if(!R.d||R.ids.length)return;para();R.ids=pr.current.onSave(pr.current.monta(R.d));setSt("feito");fala("Lançado.");};
+  const lanca=()=>{if(!R.d||R.ids.length)return;para();R.ids=pr.current.onSave(pr.current.monta(R.d));setSt("feito");fala("Lançado.",null,["lancado"]);};
   const zera=()=>{para();R.d=null;R.falta=null;R.ids=[];setD(null);setFalta(null);setOuvido("");setErr("");setTxt("");setMsgs([{t:VOZ_OLA}]);};
   const desfaz=()=>{pr.current.onUndo(R.ids);zera();setSt("idle");setErr("Lançamento desfeito.");};
   React.useEffect(()=>{R.vivo=true;// iPhone só deixa o app falar se a voz for usada junto de um toque: usa o toque que abriu a janela, em silêncio
     if(EH_IOS)try{const u=new SpeechSynthesisUtterance(" ");u.volume=0;window.speechSynthesis.speak(u);}catch{}
+    if(EH_IOS)try{calaVoz();VOZ_SOM.src="data:audio/wav;base64,UklGRiQAAABXQVZFZm10IBAAAAABAAEAQB8AAEAfAAABAAgAZGF0YQAAAAA=";VOZ_SOM.play().catch(()=>{});}catch{}
+    if(vozPref().uri==="otavio")["valor","desc","cartao","confere","lancado","naoentendi","nada"].forEach(c=>fetch(`voz/otavio-${c}.mp3`).catch(()=>{})); // já deixa baixado
     const some=()=>{if(document.visibilityState==="hidden")solta(true);};document.addEventListener("visibilitychange",some);
     return()=>{document.removeEventListener("visibilitychange",some);R.vivo=false;para();};},[]);
   const x=d&&(st==="resumo"||st==="feito")?props.monta(d):null;
@@ -856,7 +911,9 @@ function VozLancamento(props){
       <span aria-hidden="true" style={{width:10,height:10,borderRadius:"50%",background:sinal[0],flexShrink:0}}/><span aria-live="polite" style={{flex:1}}>{sinal[1]}</span>
       {st==="ouvindo"&&<span className="fc-ondas" aria-hidden="true"><i/><i/><i/><i/><i/></span>}
       {gravando&&<span>{Math.floor(tempo/60)}:{String(tempo%60).padStart(2,"0")}</span>}
+      {!gravando&&(st==="idle"||st==="falando"||st==="feito")&&<button type="button" aria-expanded={escolhe} onClick={()=>{para();if(st==="falando")setSt("idle");setEscolhe(!escolhe);}} style={{border:"none",borderRadius:10,padding:"8px 11px",fontSize:12.5,fontWeight:700,cursor:"pointer",background:"rgba(255,255,255,.18)",color:"#fff"}}>{escolhe?"Voltar":"🔊 Trocar voz"}</button>}
     </div>
+    {escolhe?<VozEscolha onClose={()=>setEscolhe(false)}/>:<>
     <div ref={fimChat} role="log" aria-label="Conversa" style={{display:"flex",flexDirection:"column",gap:8,minHeight:112,maxHeight:"min(300px,38vh)",overflowY:"auto",overscrollBehavior:"contain",padding:"10px 0"}}>
       {msgs.map((m,i)=><div key={i} style={bolha(m.eu)}>{m.t}</div>)}
       {msgs.length===1&&!gravando&&st!=="enviando"&&<div style={{fontSize:12.5,color:"#C9D3E8",lineHeight:1.45}}>Ex.: “Gastei 50 reais no posto com gasolina, no cartão”</div>}
@@ -898,6 +955,7 @@ function VozLancamento(props){
       </form>
       {ditado&&EH_IOS&&SR0&&<button type="button" onClick={()=>{lsSet("fc_vozIos",null);R.semInicio=0;setErr("");setDitado(false);}} style={{border:"none",background:"none",color:"#C9D3E8",fontSize:12,textDecoration:"underline",cursor:"pointer",padding:"10px 6px 0"}}>Tentar de novo o botão de segurar</button>}
     </div>}
+    </>}
   </div>;
 }
 
