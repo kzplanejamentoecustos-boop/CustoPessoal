@@ -66,6 +66,9 @@ button{-webkit-tap-highlight-color:transparent;touch-action:manipulation}
 @media (max-width:1499px){.fc-bars,.fc-segic{display:none !important}}
 @media (min-width:768px) and (max-width:1239px){.fc-hero{grid-template-columns:1fr 1fr !important}}
 @keyframes fcMic{0%{box-shadow:0 0 0 0 rgba(255,255,255,.45)}100%{box-shadow:0 0 0 18px rgba(255,255,255,0)}}
+.fc-ondas{display:inline-flex;gap:3px;height:18px;align-items:center}.fc-ondas i{width:3px;height:18px;border-radius:2px;background:#FF6B5E;animation:fcOnda .6s ease-in-out infinite alternate}.fc-ondas i:nth-child(2n){animation-delay:.2s}.fc-ondas i:nth-child(3){animation-delay:.4s}
+@keyframes fcOnda{from{transform:scaleY(.25)}to{transform:scaleY(1)}}
+@media (prefers-reduced-motion:reduce){.fc-ondas i{animation:none}}
 .fc-hold{touch-action:none;-webkit-user-select:none;user-select:none;-webkit-touch-callout:none}
 .fc-mic{animation:fcMic 1.2s ease-out infinite}
 @media (prefers-reduced-motion:reduce){.fc-mic{animation:none;outline:3px solid rgba(255,255,255,.5)}}
@@ -688,6 +691,7 @@ const VOZ_SEG=5;
 // iPhone/iPad: o reconhecimento de voz do Safari pode ligar o microfone e nunca responder (às vezes trava a tela).
 // Antes de cada uso fica uma marca em fc_vozIos; se o app for reaberto com ela, houve travamento e ele passa a usar o ditado do teclado.
 const EH_IOS=/iPad|iPhone|iPod/.test(navigator.userAgent)||(/Macintosh/.test(navigator.userAgent)&&navigator.maxTouchPoints>1);
+const VOZ_OLA="O que você gastou, onde e quanto?";
 const EH_ANDROID=/Android/.test(navigator.userAgent);
 function VozLancamento(props){
   const pr=useRef(props);pr.current=props;
@@ -695,6 +699,9 @@ function VozLancamento(props){
   const[ditado,setDitado]=useState(()=>{if(!SR0)return true;if(!EH_IOS)return false;const m=lsGet("fc_vozIos");if(m==="testando")lsSet("fc_vozIos","ditado");return m==="testando"||m==="ditado";});
   const[st,setSt]=useState("idle"); // idle | abrindo | ouvindo | enviando | falando | resumo | feito
   const[ouvido,setOuvido]=useState("");
+  const[msgs,setMsgs]=useState([{t:VOZ_OLA}]);
+  const diz=(t,eu)=>setMsgs(m=>[...m,{t,eu}].slice(-14));
+  const fimChat=useRef(null);
   const[falta,setFalta]=useState(null);
   const[d,setD]=useState(null);
   const[seg,setSeg]=useState(VOZ_SEG);
@@ -708,10 +715,10 @@ function VozLancamento(props){
   // apaga a marca só depois de um tempo com a tela viva; se travar, ela fica
   const respondeu=()=>{if(EH_IOS)setTimeout(()=>{if(lsGet("fc_vozIos")==="testando"&&!R.rec)lsSet("fc_vozIos",null);},800);};
   const usaDitado=msg=>{para();if(EH_IOS)lsSet("fc_vozIos","ditado");setDitado(true);setSt("idle");setErr(msg);};
-  const para=()=>{clearInterval(R.rel);R.seg=false;R.tm.forEach(clearTimeout);R.tm=[];clearTimeout(R.ditT);const r=R.rec;R.rec=null;if(r){r.onstart=r.onresult=r.onend=r.onerror=null;try{r.abort();}catch{}respondeu();}if(!EH_IOS)try{window.speechSynthesis?.cancel();}catch{}};
+  const para=()=>{clearInterval(R.rel);R.seg=false;R.tm.forEach(clearTimeout);R.tm=[];clearTimeout(R.ditT);const r=R.rec;R.rec=null;if(r){r.onstart=r.onresult=r.onend=r.onerror=null;try{r.abort();}catch{}respondeu();}try{const v=window.speechSynthesis;if(v&&(!EH_IOS||v.speaking||v.pending))v.cancel();}catch{}};
   // fala em voz alta e só depois segue (com limite de tempo, pois alguns navegadores não avisam o fim)
-  const fala=(t,depois)=>{
-    if(EH_IOS)return; // voz do app e ditado disputam o áudio no iPhone; lá a pergunta aparece só escrita
+  const fala=(t,depois,depressa)=>{
+    if(EH_IOS&&!depressa){later(()=>fala(t,depois,true),350);return;} // no iPhone, espera o microfone soltar o áudio antes de falar
     let ok=false;const fim=()=>{if(ok||!R.vivo)return;ok=true;depois&&depois();};
     try{
       if(!window.speechSynthesis)throw 0;
@@ -725,6 +732,7 @@ function VozLancamento(props){
   const segura=()=>{
     if(R.seg||st==="enviando")return;
     para();setErr("");setOuvido("");setArrasta(0);setTempo(0);
+    novo(); // já lançou: começa outro na mesma conversa
     R.seg=true;R.t0=Date.now();R.txt="";R.parc="";R.falhou=null;R.comecou=false;
     setSt("abrindo");if(EH_IOS)lsSet("fc_vozIos","testando");
     R.rel=setInterval(()=>setTempo(Math.floor((Date.now()-R.t0)/1000)),250);
@@ -757,7 +765,7 @@ function VozLancamento(props){
   };
   const conclui=()=>{
     const t=(R.txt+R.parc).trim();para();respondeu();
-    if(t)entende(t);else{setSt("idle");setErr("Não ouvi nada. Segure o botão enquanto fala.");}
+    if(t)entende(t);else{const m="Não ouvi nada. Segure o botão e fale de novo.";diz(m);setSt("falando");fala(m,()=>setSt(s=>s==="falando"?"idle":s));}
   };
   const solta=cancela=>{
     if(!R.seg)return;
@@ -784,7 +792,8 @@ function VozLancamento(props){
     onKeyDown:e=>{if(e.key===" "||e.key==="Enter"){e.preventDefault();if(!e.repeat)segura();}else if(e.key==="Escape"&&R.seg){e.stopPropagation();solta(true);}},
     onKeyUp:e=>{if(e.key===" "||e.key==="Enter"){e.preventDefault();solta(false);}},onBlur:()=>solta(true),
   };
-  const envia=t=>{t=t.trim();if(!t)return;para();R.ditou=false;setTxt("");if(EH_IOS)campo.current?.blur();entende(t);};
+  const novo=()=>{if(!R.ids.length)return;diz(`✓ Lançado: ${R.d.desc} · ${fmtBRL(R.d.amount)}`);R.d=null;R.falta=null;R.ids=[];setD(null);setFalta(null);};
+  const envia=t=>{t=t.trim();if(!t)return;para();novo();R.ditou=false;setTxt("");if(EH_IOS)campo.current?.blur();entende(t);};
   // ditado entra em blocos (várias letras de uma vez); digitação comum não envia sozinha
   const digita=v=>{
     if(v.length-txt.length>2)R.ditou=true;if(!v)R.ditou=false;
@@ -792,7 +801,7 @@ function VozLancamento(props){
     if(EH_IOS&&R.ditou&&v.trim().length>1)R.ditT=setTimeout(()=>{if(R.vivo&&R.ditou)envia(v);},2200);
   };
   const entende=t=>{
-    setOuvido(t);setErr("");
+    setOuvido("");diz(t,true);setErr("");
     const c=pr.current,p=entendeFala(t,{accs:c.accs,cats:c.cats,txs:c.txs,hoje:today()}),q=R.falta;let n;
     if(!R.d)n={...p,type:p.type||"expense"};
     else{ // resposta a uma pergunta: completa só o que faltava
@@ -815,8 +824,11 @@ function VozLancamento(props){
     R.d=n;setD(n);
     const f=n.amount==null?"amount":!n.desc?"desc":n.type==="expense"&&n.card==null?"card":null;
     const rep=f&&f===R.falta;R.falta=f;setFalta(f);
-    if(f&&EH_IOS){setSt("idle");setOuvido("");if(rep)setErr("Não entendi. Tente de novo.");return;}
-    if(f){setSt("falando");fala((rep?"Não entendi. ":"")+VOZ_PERG[f],()=>setSt(s=>s==="falando"?"idle":s));return;}
+    if(f){
+      const ja=[n.desc,n.amount!=null&&fmtBRL(n.amount),n.card!=null&&n.type==="expense"&&(n.card?"no cartão":"fora do cartão")].filter(Boolean).join(" · "),q=(rep?"Não entendi. ":"")+VOZ_PERG[f];
+      diz((ja&&!rep?`Entendi: ${ja}. `:"")+q);
+      setSt("falando");fala(q,()=>setSt(s=>s==="falando"?"idle":s));return;
+    }
     const x=pr.current.monta(n);
     setSeg(VOZ_SEG);setSt("resumo");
     fala(`${x.desc}, ${x.type==="income"?"receita de ":""}${valorFalado(x.amount)}${x.installments>1?` em ${x.installments} vezes`:""}${x.type==="income"?"":n.card?", no cartão":""}.`);
@@ -824,55 +836,67 @@ function VozLancamento(props){
   };
   const valorFalado=v=>{const r=Math.floor(v+1e-9),c=Math.round((v-r)*100);return[r>0&&`${r} ${r===1?"real":"reais"}`,c>0&&`${c} ${c===1?"centavo":"centavos"}`].filter(Boolean).join(" e ");};
   const lanca=()=>{if(!R.d||R.ids.length)return;para();R.ids=pr.current.onSave(pr.current.monta(R.d));setSt("feito");fala("Lançado.");};
-  const zera=()=>{para();R.d=null;R.falta=null;R.ids=[];setD(null);setFalta(null);setOuvido("");setErr("");setTxt("");};
+  const zera=()=>{para();R.d=null;R.falta=null;R.ids=[];setD(null);setFalta(null);setOuvido("");setErr("");setTxt("");setMsgs([{t:VOZ_OLA}]);};
   const desfaz=()=>{pr.current.onUndo(R.ids);zera();setSt("idle");setErr("Lançamento desfeito.");};
-  React.useEffect(()=>{R.vivo=true;if(ditado&&EH_IOS)campo.current?.focus();
+  React.useEffect(()=>{R.vivo=true;// iPhone só deixa o app falar se a voz for usada junto de um toque: usa o toque que abriu a janela, em silêncio
+    if(EH_IOS)try{const u=new SpeechSynthesisUtterance(" ");u.volume=0;window.speechSynthesis.speak(u);}catch{}
     const some=()=>{if(document.visibilityState==="hidden")solta(true);};document.addEventListener("visibilitychange",some);
     return()=>{document.removeEventListener("visibilitychange",some);R.vivo=false;para();};},[]);
   const x=d&&(st==="resumo"||st==="feito")?props.monta(d):null;
   const lin=x&&[["Valor",fmtBRL(x.amount)+(x.installments>1?` × ${x.installments} parcelas`:"")],["Categoria",(()=>{const c=props.cats.find(c=>c.id===x.catId);return c?`${c.icon} ${c.name}`:"Sem categoria";})()],
     x.type==="expense"&&["Cartão",d.card?"Sim":"Não"],["Conta",(()=>{const a=props.accs.find(a=>a.id===x.payAccId);return a?`${a.icon} ${a.name}`:"Nenhuma";})()],["Data",x.date.split("-").reverse().join("/")],x.paid!=null&&["Situação",x.paid?(x.type==="income"?"Recebido":"Pago"):(x.type==="income"?"A receber":"A pagar")]].filter(Boolean);
+  React.useEffect(()=>{const c=fimChat.current;if(c)c.scrollTop=c.scrollHeight;},[msgs,ouvido,st]);
   const gravando=st==="abrindo"||st==="ouvindo";
   const bt=(bg,c)=>({border:"none",borderRadius:12,padding:"11px 14px",fontSize:13,fontWeight:700,cursor:"pointer",background:bg,color:c});
-  return<div style={{background:T.indigo,color:"#fff",borderRadius:18,padding:16,marginBottom:16}}>
-    {!x&&<div style={{textAlign:"center"}}>
-      <div style={{display:"flex",alignItems:"center",justifyContent:"center",minHeight:104,position:"relative"}}>
-      {gravando&&<div aria-hidden="true" style={{position:"absolute",left:0,display:"flex",flexDirection:"column",alignItems:"flex-start",gap:4,fontSize:12.5,color:"#C9D3E8",opacity:Math.max(.25,1+arrasta/110)}}><span style={{fontSize:16,fontWeight:700,color:"#fff"}}><span style={{color:"#FF8A80"}}>●</span> {Math.floor(tempo/60)}:{String(tempo%60).padStart(2,"0")}</span><span>‹ arraste para<br/>cancelar</span></div>}
-      <button type="button" {...botao} disabled={st==="enviando"} aria-label={ditado?"Falar pelo teclado":"Segure para falar"} className={"fc-hold"+(st==="ouvindo"?" fc-mic":"")} style={{width:88,height:88,borderRadius:"50%",border:"none",background:gravando?T.red:"#25A366",color:"#fff",cursor:"pointer",display:"inline-flex",alignItems:"center",justifyContent:"center",transform:`translateX(${arrasta}px) scale(${gravando?1.12:1})`,transition:arrasta?"none":"transform .15s ease-out, background .15s",opacity:st==="enviando"?.6:1}}>
-        <svg width="30" height="30" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><rect x="9" y="3" width="6" height="11" rx="3"/><path d="M5 11a7 7 0 0014 0M12 18v3"/></svg>
-      </button></div>
-      <div aria-live="polite" style={{marginTop:10,fontSize:16,fontWeight:700}}>{falta?VOZ_PERG[falta]:gravando?(st==="ouvindo"?"Pode falar… solte para enviar":"Abrindo o microfone…"):st==="enviando"?"Entendendo…":ditado?"Toque e fale o lançamento":"Segure para falar"}</div>
-      {falta&&!ditado&&<div style={{fontSize:12.5,color:"#C9D3E8",marginTop:4}}>{gravando?"Solte para enviar":st==="enviando"?"Entendendo…":"Segure o botão para responder"}</div>}
-      {ditado&&EH_IOS&&<div style={{fontSize:12.5,color:"#C9D3E8",marginTop:4,lineHeight:1.45}}>Quando o teclado abrir, toque no microfone dele e fale. Eu continuo sozinho quando você parar.</div>}
-      {falta&&d&&<div style={{fontSize:12.5,color:"#C9D3E8",marginTop:4}}>Já entendi: {[d.desc,d.amount!=null&&fmtBRL(d.amount),d.card!=null&&(d.card?"no cartão":"fora do cartão")].filter(Boolean).join(" · ")||"nada ainda"}</div>}
-      <div style={{fontSize:13,color:"#C9D3E8",marginTop:6,minHeight:19,lineHeight:1.45}}>{ouvido?`“${ouvido}”`:!falta&&"Ex.: “Gastei 50 reais no posto com gasolina, no cartão”"}</div>
-      {err&&<div role="alert" style={{fontSize:12.5,marginTop:8,background:"rgba(255,255,255,.12)",borderRadius:10,padding:"8px 10px",lineHeight:1.45}}>{err}</div>}
-      {falta==="card"&&<div style={{display:"flex",gap:8,justifyContent:"center",marginTop:12}}>
-        {["Sim","Não"].map(r=><button key={r} type="button" onClick={()=>envia(r)} style={{...bt("#fff",T.indigo),minWidth:96}}>{r}</button>)}
+  const sinal={abrindo:["#FFC95C","Abrindo o microfone…"],ouvindo:["#FF6B5E","Estou ouvindo você"],enviando:["#FFC95C","Entendendo…"],falando:["#7FC4FF","Falando com você"]}[st]||["#8C97AE","Microfone desligado"];
+  const bolha=eu=>({alignSelf:eu?"flex-end":"flex-start",maxWidth:"86%",textAlign:"left",fontSize:14,lineHeight:1.45,padding:"9px 12px",borderRadius:eu?"14px 14px 4px 14px":"14px 14px 14px 4px",background:eu?"#D6F5E3":"rgba(255,255,255,.13)",color:eu?"#0B3B2A":"#fff",overflowWrap:"anywhere"});
+  const leve=bt("rgba(255,255,255,.18)","#fff");
+  return<div style={{background:T.indigo,color:"#fff",borderRadius:18,padding:14,marginBottom:16,boxShadow:gravando?"0 0 0 4px #FF6B5E":"none",transition:"box-shadow .15s"}}>
+    <div style={{display:"flex",alignItems:"center",gap:8,minHeight:26,fontSize:13,fontWeight:700}}>
+      <span aria-hidden="true" style={{width:10,height:10,borderRadius:"50%",background:sinal[0],flexShrink:0}}/><span aria-live="polite" style={{flex:1}}>{sinal[1]}</span>
+      {st==="ouvindo"&&<span className="fc-ondas" aria-hidden="true"><i/><i/><i/><i/><i/></span>}
+      {gravando&&<span>{Math.floor(tempo/60)}:{String(tempo%60).padStart(2,"0")}</span>}
+    </div>
+    <div ref={fimChat} role="log" aria-label="Conversa" style={{display:"flex",flexDirection:"column",gap:8,minHeight:112,maxHeight:"min(300px,38vh)",overflowY:"auto",overscrollBehavior:"contain",padding:"10px 0"}}>
+      {msgs.map((m,i)=><div key={i} style={bolha(m.eu)}>{m.t}</div>)}
+      {msgs.length===1&&!gravando&&st!=="enviando"&&<div style={{fontSize:12.5,color:"#C9D3E8",lineHeight:1.45}}>Ex.: “Gastei 50 reais no posto com gasolina, no cartão”</div>}
+      {(gravando||st==="enviando")&&<div style={{...bolha(true),opacity:.85}}>{ouvido||"…"}</div>}
+      {x&&<div style={{...bolha(false),maxWidth:"100%",alignSelf:"stretch"}}>
+        <div style={{display:"flex",justifyContent:"space-between",gap:10,alignItems:"baseline"}}><div style={{fontSize:17,fontWeight:700,minWidth:0,overflowWrap:"anywhere"}}>{x.desc}</div><span style={{fontSize:12,fontWeight:700,borderRadius:8,padding:"3px 9px",background:x.type==="income"?T.green:T.red,flexShrink:0}}>{x.type==="income"?"Receita":"Gasto"}</span></div>
+        <div style={{display:"grid",gridTemplateColumns:"1fr 1fr",gap:"6px 14px",marginTop:8}}>{lin.map(([l,v])=><div key={l}><div style={{fontSize:11.5,color:"#C9D3E8"}}>{l}</div><div style={{fontSize:14,fontWeight:600}}>{v}</div></div>)}</div>
+        {st==="feito"&&<div style={{fontSize:14,fontWeight:700,color:"#8FE3C4",marginTop:10}}>✓ Lançado{x.installments>1?` em ${x.installments} parcelas`:""}</div>}
       </div>}
+    </div>
+    {err&&<div role="alert" style={{fontSize:12.5,marginBottom:10,background:"rgba(255,255,255,.12)",borderRadius:10,padding:"8px 10px",lineHeight:1.45}}>{err}</div>}
+    {st==="resumo"&&<div>
+      <div aria-hidden="true" style={{height:5,borderRadius:3,background:"rgba(255,255,255,.18)",overflow:"hidden",marginBottom:12}}><div style={{height:5,background:"#6FD3AE",width:seg/VOZ_SEG*100+"%",transition:"width 1s linear"}}/></div>
+      <div style={{display:"flex",gap:8,flexWrap:"wrap"}}>
+        <button onClick={lanca} style={{...bt("#fff",T.indigo),flex:"1 1 130px"}}>Lançar agora ({seg}s)</button>
+        <button onClick={()=>{para();props.onEdit(props.monta(R.d));}} style={leve}>Corrigir</button>
+        <button onClick={()=>{zera();setSt("idle");}} style={leve}>Cancelar</button>
+      </div>
+    </div>}
+    {st==="feito"&&<div style={{display:"flex",gap:8,justifyContent:"center"}}>
+      <button onClick={desfaz} style={leve}>Desfazer</button>
+      <button onClick={props.onClose} style={leve}>Fechar</button>
+    </div>}
+    {falta==="card"&&(st==="idle"||st==="falando")&&<div style={{display:"flex",gap:8,justifyContent:"center"}}>
+      {["Sim","Não"].map(r=><button key={r} type="button" onClick={()=>envia(r)} style={{...bt("#fff",T.indigo),minWidth:96}}>{r}</button>)}
+    </div>}
+    {st!=="resumo"&&<div style={{textAlign:"center"}}>
+      <div style={{display:"flex",alignItems:"center",justifyContent:"center",minHeight:108,position:"relative"}}>
+        {gravando&&<div aria-hidden="true" style={{position:"absolute",left:0,fontSize:12.5,color:"#C9D3E8",textAlign:"left",opacity:Math.max(.25,1+arrasta/110)}}>‹ arraste para<br/>cancelar</div>}
+        <button type="button" {...botao} disabled={st==="enviando"} aria-label={ditado?"Falar pelo teclado":"Segure para falar"} className={"fc-hold"+(st==="ouvindo"?" fc-mic":"")} style={{width:84,height:84,borderRadius:"50%",border:"none",background:gravando?T.red:"#25A366",color:"#fff",cursor:"pointer",display:"inline-flex",alignItems:"center",justifyContent:"center",transform:`translateX(${arrasta}px) scale(${gravando?1.12:1})`,transition:arrasta?"none":"transform .15s ease-out, background .15s",opacity:st==="enviando"?.6:1}}>
+          <svg width="30" height="30" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><rect x="9" y="3" width="6" height="11" rx="3"/><path d="M5 11a7 7 0 0014 0M12 18v3"/></svg>
+        </button>
+      </div>
+      <div style={{fontSize:15,fontWeight:700}}>{gravando?"Solte para enviar":st==="enviando"?"Só um instante…":ditado?"Toque e fale pelo teclado":st==="feito"?"Segure para lançar outro":falta?"Segure para responder":"Segure para falar"}</div>
+      {ditado&&EH_IOS&&<div style={{fontSize:12.5,color:"#C9D3E8",marginTop:4,lineHeight:1.45}}>Quando o teclado abrir, toque no microfone dele e fale. Eu continuo sozinho quando você parar.</div>}
       <form onSubmit={e=>{e.preventDefault();envia(txt);}} style={{display:"flex",gap:8,marginTop:12}}>
-        <input ref={campo} value={txt} onFocus={()=>{if(R.rec||st==="falando"){para();setSt("idle");}}} onChange={e=>digita(e.target.value)} aria-label="Escrever a frase" placeholder={ditado?"fale ou escreva":"ou escreva a frase aqui"} style={{...inp,flex:1,minWidth:0,border:"none"}}/>
-        <button type="submit" style={bt("rgba(255,255,255,.18)","#fff")}>Enviar</button>
+        <input ref={campo} value={txt} onFocus={()=>{if(R.rec||st==="falando"){para();setSt("idle");}}} onChange={e=>digita(e.target.value)} aria-label="Escrever a frase" placeholder={ditado?"fale ou escreva":"ou escreva aqui"} style={{...inp,flex:1,minWidth:0,border:"none"}}/>
+        <button type="submit" style={leve}>Enviar</button>
       </form>
       {ditado&&EH_IOS&&SR0&&<button type="button" onClick={()=>{lsSet("fc_vozIos",null);R.semInicio=0;setErr("");setDitado(false);}} style={{border:"none",background:"none",color:"#C9D3E8",fontSize:12,textDecoration:"underline",cursor:"pointer",padding:"10px 6px 0"}}>Tentar de novo o botão de segurar</button>}
-    </div>}
-    {x&&<div>
-      <div style={{display:"flex",justifyContent:"space-between",gap:10,alignItems:"baseline"}}><div style={{fontSize:18,fontWeight:700,minWidth:0,overflowWrap:"anywhere"}}>{x.desc}</div><span style={{fontSize:12,fontWeight:700,borderRadius:8,padding:"3px 9px",background:x.type==="income"?T.green:T.red,flexShrink:0}}>{x.type==="income"?"Receita":"Gasto"}</span></div>
-      <div style={{display:"grid",gridTemplateColumns:"1fr 1fr",gap:"8px 14px",margin:"12px 0 14px"}}>{lin.map(([l,v])=><div key={l}><div style={{fontSize:11.5,color:"#C9D3E8"}}>{l}</div><div style={{fontSize:14,fontWeight:600}}>{v}</div></div>)}</div>
-      {st==="resumo"?<>
-        <div aria-hidden="true" style={{height:5,borderRadius:3,background:"rgba(255,255,255,.18)",overflow:"hidden",marginBottom:12}}><div style={{height:5,background:"#6FD3AE",width:seg/VOZ_SEG*100+"%",transition:"width 1s linear"}}/></div>
-        <div style={{display:"flex",gap:8,flexWrap:"wrap"}}>
-          <button onClick={lanca} style={{...bt("#fff",T.indigo),flex:"1 1 130px"}}>Lançar agora ({seg}s)</button>
-          <button onClick={()=>{para();props.onEdit(props.monta(R.d));}} style={bt("rgba(255,255,255,.18)","#fff")}>Corrigir</button>
-          <button onClick={()=>{zera();setSt("idle");}} style={bt("rgba(255,255,255,.18)","#fff")}>Cancelar</button>
-        </div></>
-      :<>
-        <div aria-live="polite" style={{fontSize:14,fontWeight:700,color:"#8FE3C4",marginBottom:12}}>✓ Lançado{x.installments>1?` em ${x.installments} parcelas`:""}</div>
-        <div style={{display:"flex",gap:8,flexWrap:"wrap"}}>
-          <button onClick={()=>{ReactDOM.flushSync(()=>{zera();setSt("idle");});if(ditado)abreTeclado();}} style={{...bt("#fff",T.indigo),flex:"1 1 130px"}}>Falar outro</button>
-          <button onClick={desfaz} style={bt("rgba(255,255,255,.18)","#fff")}>Desfazer</button>
-          <button onClick={props.onClose} style={bt("rgba(255,255,255,.18)","#fff")}>Fechar</button>
-        </div></>}
     </div>}
   </div>;
 }
